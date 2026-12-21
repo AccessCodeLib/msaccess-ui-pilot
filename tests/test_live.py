@@ -1,0 +1,680 @@
+"""
+Live integration test of the msaccess_ui_pilot_* tools against a real Access.
+
+Skipped unless MSACCESS_UI_PILOT_LIVE_TESTS=1.  Needs Microsoft Access installed.
+
+It builds a small database (invented names, no real data) in the folder
+MSACCESS_UI_PILOT_LIVE_DIR (default tests/live-data).  The folder must be a
+trusted location, so that the event procedures run; otherwise the tests fail.  Each test works on a fresh copy.  It
+starts only its own Access instances and terminates only their PIDs; any
+Access the user has open is left alone.
+
+Checks: input arrives (events visible in the form's state), Access never
+becomes the foreground window, and no Access process stays behind.
+
+Run with:
+    set MSACCESS_UI_PILOT_LIVE_TESTS=1
+    set MSACCESS_UI_PILOT_LIVE_DIR=<a trusted folder>   (optional)
+    python -m pytest tests/test_live.py -v
+"""
+
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+pytestmark = pytest.mark.skipif(os.environ.get("MSACCESS_UI_PILOT_LIVE_TESTS") != "1",
+                                reason="live Access test; set MSACCESS_UI_PILOT_LIVE_TESTS=1")
+
+LIVE_DIR = Path(os.environ.get("MSACCESS_UI_PILOT_LIVE_DIR") or Path(__file__).resolve().parent / "live-data")
+
+from msaccess_ui_pilot import actions as ft  # noqa: E402
+from msaccess_ui_pilot import win32 as w32  # noqa: E402
+from msaccess_ui_pilot.session import msaccess_pids as _list_msaccess_pids  # noqa: E402
+from msaccess_ui_pilot.session import wait_pid_gone as _wait_pid_gone  # noqa: E402
+
+
+def _get_com_pid(app) -> int:
+    hwnd = app.hWndAccessApp
+    return w32.window_thread_pid(int(hwnd() if callable(hwnd) else hwnd))[1]
+
+AC_FORM, AC_SAVE_YES = 2, 1
+AC_LABEL, AC_COMMAND_BUTTON, AC_CHECK_BOX, AC_TEXT_BOX, AC_COMBO_BOX = 100, 104, 106, 109, 111
+AC_SUBFORM = 112
+AC_DETAIL, AC_HEADER, AC_FOOTER = 0, 1, 2
+AC_CMD_FORM_HDR_FTR = 36
+VIEW_SINGLE, VIEW_CONTINUOUS, VIEW_DATASHEET = 0, 1, 2
+
+CHECKS_CODE = """
+Private Sub Form_BeforeUpdate(Cancel As Integer)
+    If Nz(Me.txtNote, "") Like "ask*" Then
+        If MsgBox("Save " & Me.txtNote & "?", vbYesNo + vbQuestion, "Confirm save") = vbNo Then Cancel = True
+    End If
+End Sub
+
+Private Sub cmdMsg_Click()
+    Me.txtResult = "msg " & MsgBox("Continue?", vbYesNoCancel, "Button MsgBox")
+End Sub
+
+Private Sub cmdInput_Click()
+    Me.txtResult = "input " & InputBox("Your name?", "Button InputBox")
+End Sub
+
+Private Sub cmdTwo_Click()
+    MsgBox "First", vbOKOnly, "First box"
+    Me.txtResult = "two " & MsgBox("Second?", vbYesNo, "Second box")
+End Sub
+
+Private Sub cmdPopup_Click()
+    DoCmd.OpenForm "frmPopup", WindowMode:=acDialog
+    If CurrentProject.AllForms("frmPopup").IsLoaded Then
+        Me.txtResult = "popup " & Forms!frmPopup!txtAnswer
+        DoCmd.Close acForm, "frmPopup"
+    End If
+End Sub
+"""
+
+POPUP_CODE = """
+Private Sub cmdOK_Click()
+    Me.Visible = False
+End Sub
+"""
+
+ITEMS_CODE = """
+Private Sub cmdHdr_Click()
+    Me.txtHdrClicks = Nz(Me.txtHdrClicks, 0) + 1
+End Sub
+"""
+
+FORM_CODE = """
+Private Sub txtQty_AfterUpdate()
+    Me.txtDouble = Nz(Me.txtQty, 0) * 2
+End Sub
+
+Private Sub cmdCount_Click()
+    Me.txtClicks = Nz(Me.txtClicks, 0) + 1
+End Sub
+"""
+
+
+def _build_database(path: Path) -> None:
+    """tblOrders + frmOrders (single form) built in an own, hidden Access."""
+    import win32com.client
+
+    before = _list_msaccess_pids()
+    app = win32com.client.DispatchEx("Access.Application")
+    pid = _get_com_pid(app)
+    assert pid and pid not in before, "COM returned an Access that was already running"
+    try:
+        app.NewCurrentDatabase(str(path))
+        db = app.CurrentDb()
+        db.Execute("CREATE TABLE tblOrders (ID COUNTER CONSTRAINT pkOrders PRIMARY KEY, "
+                   "Customer TEXT(50), Status TEXT(20), Paid YESNO, Qty LONG)")
+        for i in range(1, 6):
+            db.Execute(f"INSERT INTO tblOrders (Customer, Status, Paid, Qty) "
+                       f"VALUES ('Customer {i}', 'Open', False, {i})")
+        frm = app.CreateForm()
+        frm.RecordSource = "tblOrders"
+        name = frm.Name
+
+        def add(ctype, ctl_name, top, source="", left=1500, width=2400):
+            ctl = app.CreateControl(name, ctype, 0, "", source, left, top, width, 300)
+            ctl.Name = ctl_name
+            return ctl
+
+        add(AC_TEXT_BOX, "txtCustomer", 200, "Customer")
+        add(AC_TEXT_BOX, "txtQty", 600, "Qty").AfterUpdate = "[Event Procedure]"
+        add(AC_TEXT_BOX, "txtDouble", 1000)
+        combo = add(AC_COMBO_BOX, "cboStatus", 1400, "Status")
+        combo.RowSourceType = "Value List"
+        combo.RowSource = "Open;Shipped;Closed"
+        add(AC_CHECK_BOX, "chkPaid", 1800, "Paid", width=300)
+        button = add(AC_COMMAND_BUTTON, "cmdCount", 2200)
+        button.Caption = "Count"
+        button.OnClick = "[Event Procedure]"
+        add(AC_TEXT_BOX, "txtClicks", 2600)
+        frm.HasModule = True
+        frm.Module.AddFromString(FORM_CODE)
+        app.DoCmd.Save(AC_FORM, name)
+        app.DoCmd.Close(AC_FORM, name, AC_SAVE_YES)
+        app.DoCmd.Rename("frmOrders", AC_FORM, name)
+        _build_item_forms(app, db)
+        _build_dialog_forms(app, db)
+    finally:
+        try:
+            app.Quit(2)
+        finally:
+            app = None
+            if not _wait_pid_gone(pid, 15):
+                os.system(f"taskkill /F /PID {pid} >NUL 2>&1")
+
+
+def _section(frm, index):
+    """Form.Section(index) as property get (late binding would call it as a method)."""
+    import pythoncom
+    import win32com.client
+
+    ole = frm._oleobj_
+    return win32com.client.Dispatch(
+        ole.Invoke(ole.GetIDsOfNames("Section"), 0, pythoncom.DISPATCH_PROPERTYGET, True, index))
+
+
+def _new_form(app, record_source, view, name, controls, code=None, header_footer=False, detail_height=None):
+    """Create, save and rename a form.  controls: (type, name, section, left, top, width, source)."""
+    frm = app.CreateForm()
+    frm.RecordSource = record_source
+    frm.DefaultView = view
+    temp = frm.Name
+    if header_footer:
+        app.DoCmd.RunCommand(AC_CMD_FORM_HDR_FTR)
+        _section(frm, AC_HEADER).Height = 500
+        _section(frm, AC_FOOTER).Height = 450
+    created = {}
+    for ctype, ctl_name, section, left, top, width, source in controls:
+        ctl = app.CreateControl(temp, ctype, section, "", source, left, top, width, 300)
+        ctl.Name = ctl_name
+        created[ctl_name] = ctl
+    if detail_height:
+        _section(frm, AC_DETAIL).Height = detail_height
+    if code:
+        frm.HasModule = True
+        frm.Module.AddFromString(code)
+    app.DoCmd.Save(AC_FORM, temp)
+    app.DoCmd.Close(AC_FORM, temp, AC_SAVE_YES)
+    app.DoCmd.Rename(name, AC_FORM, temp)
+    return created
+
+
+def _build_item_forms(app, db) -> None:
+    """tblItems: 30 items of order 1, 3 of order 2.  frmItems: continuous with
+    header (text box, button) and footer; frmItemsDS: datasheet; frmOrderItems:
+    single form with both as subforms."""
+    db.Execute("CREATE TABLE tblItems (ID COUNTER CONSTRAINT pkItems PRIMARY KEY, "
+               "OrderID LONG, ItemName TEXT(50), Done YESNO)")
+    for order, count in ((1, 30), (2, 3)):
+        for i in range(1, count + 1):
+            db.Execute(f"INSERT INTO tblItems (OrderID, ItemName, Done) VALUES ({order}, 'Item {i:02d}', False)")
+    items = "SELECT * FROM tblItems ORDER BY ID"
+    _new_form(app, items, VIEW_CONTINUOUS, "frmItems", [
+        (AC_TEXT_BOX, "txtName", AC_DETAIL, 300, 50, 2400, "ItemName"),
+        (AC_CHECK_BOX, "chkDone", AC_DETAIL, 3000, 80, 300, "Done"),
+        (AC_TEXT_BOX, "txtHdr", AC_HEADER, 300, 100, 1500, ""),
+        (AC_COMMAND_BUTTON, "cmdHdr", AC_HEADER, 2000, 100, 1200, ""),
+        (AC_TEXT_BOX, "txtHdrClicks", AC_HEADER, 3400, 100, 600, ""),
+        (AC_TEXT_BOX, "txtFooter", AC_FOOTER, 300, 80, 1500, ""),
+    ], code=ITEMS_CODE, header_footer=True, detail_height=400)
+    app.DoCmd.OpenForm("frmItems", 1)  # design view: button event
+    frm = app.Forms("frmItems")
+    frm.Controls("cmdHdr").Caption = "Header"
+    frm.Controls("cmdHdr").OnClick = "[Event Procedure]"
+    app.DoCmd.Close(AC_FORM, "frmItems", AC_SAVE_YES)
+    _new_form(app, items, VIEW_DATASHEET, "frmItemsDS", [
+        (AC_TEXT_BOX, "txtName", AC_DETAIL, 300, 50, 2400, "ItemName"),
+        (AC_CHECK_BOX, "chkDone", AC_DETAIL, 3000, 80, 300, "Done"),
+    ])
+    _new_form(app, "tblOrders", VIEW_SINGLE, "frmOrderItems", [
+        (AC_TEXT_BOX, "txtCustomer", AC_DETAIL, 1500, 100, 2400, "Customer"),
+        (AC_SUBFORM, "sfrItems", AC_DETAIL, 300, 600, 4500, ""),
+        (AC_SUBFORM, "sfrItemsDS", AC_DETAIL, 5100, 600, 4000, ""),
+    ])
+    app.DoCmd.OpenForm("frmOrderItems", 1)
+    frm = app.Forms("frmOrderItems")
+    for ctl_name, source in (("sfrItems", "Form.frmItems"), ("sfrItemsDS", "Form.frmItemsDS")):
+        sfr = frm.Controls(ctl_name)
+        sfr.SourceObject = source
+        sfr.LinkMasterFields = "ID"
+        sfr.LinkChildFields = "OrderID"
+        sfr.Height = 3200
+    app.DoCmd.Close(AC_FORM, "frmOrderItems", AC_SAVE_YES)
+
+
+def _build_dialog_forms(app, db) -> None:
+    """tblChecks (CheckCode required) + frmChecks with MsgBox/InputBox/acDialog code + frmPopup."""
+    db.Execute("CREATE TABLE tblChecks (ID COUNTER CONSTRAINT pkChecks PRIMARY KEY, "
+               "CheckCode TEXT(10), Remark TEXT(50))")
+    db.TableDefs("tblChecks").Fields("CheckCode").Required = True
+    for i in range(1, 4):
+        db.Execute(f"INSERT INTO tblChecks (CheckCode, Remark) VALUES ('C{i}', 'Note {i}')")
+    buttons = ("cmdMsg", "cmdInput", "cmdTwo", "cmdPopup")
+    _new_form(app, "tblChecks", VIEW_SINGLE, "frmChecks", [
+        (AC_TEXT_BOX, "txtCode", AC_DETAIL, 1500, 200, 1500, "CheckCode"),
+        (AC_TEXT_BOX, "txtNote", AC_DETAIL, 1500, 600, 2400, "Remark"),
+        (AC_TEXT_BOX, "txtResult", AC_DETAIL, 1500, 1000, 2400, ""),
+        *[(AC_COMMAND_BUTTON, name, AC_DETAIL, 300 + i * 1300, 1500, 1200, "") for i, name in enumerate(buttons)],
+    ], code=CHECKS_CODE)
+    _new_form(app, "", VIEW_SINGLE, "frmPopup", [
+        (AC_TEXT_BOX, "txtAnswer", AC_DETAIL, 1500, 200, 2000, ""),
+        (AC_COMMAND_BUTTON, "cmdOK", AC_DETAIL, 1500, 700, 1200, ""),
+    ], code=POPUP_CODE)
+    for name, controls in (("frmChecks", buttons), ("frmPopup", ("cmdOK",))):
+        app.DoCmd.OpenForm(name, 1)
+        frm = app.Forms(name)
+        for ctl in controls:
+            frm.Controls(ctl).Caption = ctl[3:]
+            frm.Controls(ctl).OnClick = "[Event Procedure]"
+        if name == "frmChecks":
+            frm.BeforeUpdate = "[Event Procedure]"
+        else:
+            frm.PopUp = True
+            frm.Modal = True
+        app.DoCmd.Close(AC_FORM, name, AC_SAVE_YES)
+
+
+def _is_trusted(path: Path) -> bool:
+    """Whether Access runs the VBA code of `path` (trusted location)."""
+    import win32com.client
+
+    before = _list_msaccess_pids()
+    app = win32com.client.DispatchEx("Access.Application")
+    pid = _get_com_pid(app)
+    assert pid and pid not in before, "COM returned an Access that was already running"
+    try:
+        app.OpenCurrentDatabase(str(path))
+        return bool(app.CurrentProject.IsTrusted)
+    finally:
+        _quit_caller_instance(app, pid)
+
+
+def _copy_with_retry(source: Path, target: Path) -> None:
+    # a freshly closed database is briefly locked (virus scanner); retry
+    for attempt in range(20):
+        try:
+            target.unlink(missing_ok=True)
+            shutil.copy2(source, target)
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.5)
+
+
+@pytest.fixture(scope="module")
+def template():
+    LIVE_DIR.mkdir(parents=True, exist_ok=True)
+    path = LIVE_DIR / "Orders-template.accdb"
+    path.unlink(missing_ok=True)
+    _build_database(path)
+    if not _is_trusted(path):
+        pytest.fail(f"{LIVE_DIR} is not a trusted location: the event procedures would not run; "
+                    "set MSACCESS_UI_PILOT_LIVE_DIR to a trusted folder")
+    return path
+
+
+@pytest.fixture
+def database(template):
+    """A fresh copy of the test database for each test."""
+    path = LIVE_DIR / "Orders.accdb"
+    _copy_with_retry(template, path)
+    return path
+
+
+def _ok(result: dict) -> dict:
+    assert result.get("error") is None, result
+    assert result["foreground_ok"] is True, result
+    assert result["dialog"] is None, result
+    return result
+
+
+def _value(control: str):
+    state = _ok(ft.cmd_state("frmOrders", controls=[control]))
+    return state["form_state"]["controls"][control]["Value"]
+
+
+@pytest.mark.parametrize("window_state", ["hidden", "behind"])
+def test_single_form_without_foreground(database, window_state):
+    before = _list_msaccess_pids()
+    started = _ok(ft.cmd_session("start", open_path=str(database), window_state=window_state))
+    pid = started["pid"]
+    assert pid not in before
+    try:
+        _ok(ft.cmd_open("frmOrders", inside_width=7000, inside_height=4500))
+        _ok(ft.cmd_prepare("frmOrders", [{"goto": 2}, {"focus": "txtQty"}]))
+
+        # text box: click (selects all), type, Tab -> value replaced
+        clicked = _ok(ft.cmd_click("frmOrders", "txtCustomer"))
+        assert clicked["form_state"]["active_control"] == "txtCustomer"
+        _ok(ft.cmd_keys([{"chars": "Ann"}, {"key": "tab"}], form="frmOrders"))
+        assert _value("txtCustomer") == "Ann"
+
+        # AfterUpdate event procedure runs
+        _ok(ft.cmd_click("frmOrders", "txtQty"))
+        _ok(ft.cmd_keys([{"chars": "7"}, {"key": "tab"}]))
+        assert _value("txtDouble") == 14
+
+        # button: mouse click twice, Enter once -> three Click events
+        _ok(ft.cmd_click("frmOrders", "cmdCount"))
+        _ok(ft.cmd_click("frmOrders", "cmdCount"))
+        _ok(ft.cmd_keys([{"key": "enter"}]))
+        assert _value("txtClicks") == 3
+
+        # check box toggles once
+        _ok(ft.cmd_click("frmOrders", "chkPaid"))
+        assert _value("chkPaid") in (True, -1)
+
+        # combo by text, then by list row
+        _ok(ft.cmd_combo("frmOrders", "cboStatus", text="Shipped"))
+        assert _value("cboStatus") == "Shipped"
+        _ok(ft.cmd_combo("frmOrders", "cboStatus", row=2))
+        assert _value("cboStatus") == "Closed"
+
+        # leave and come back: the record was saved with all values
+        _ok(ft.cmd_prepare("frmOrders", [{"goto": 3}, {"goto": 2}]))
+        saved = _ok(ft.cmd_state("frmOrders", controls=[], saved_record=True))["form_state"]["saved_record"]
+        assert saved["Customer"] == "Ann"
+        assert saved["Qty"] == 7
+        assert saved["Status"] == "Closed"
+        assert saved["Paid"] in (True, -1)
+    finally:
+        stopped = ft.cmd_session("stop")
+    assert stopped["stopped"] is True
+    assert pid not in _list_msaccess_pids()
+
+
+def _state(form, subform=None, controls=(), saved_record=False):
+    return _ok(ft.cmd_state(form, controls=list(controls), saved_record=saved_record,
+                                subform=subform))["form_state"]
+
+
+def _saved_name(form, row, subform=None):
+    _ok(ft.cmd_prepare(form, [{"goto": row}], subform=subform))
+    return _state(form, subform, saved_record=True)["saved_record"]["ItemName"]
+
+
+@pytest.mark.parametrize("window_state", ["hidden", "behind"])
+def test_continuous_datasheet_and_subforms_without_foreground(database, window_state):
+    started = _ok(ft.cmd_session("start", open_path=str(database), window_state=window_state))
+    pid = started["pid"]
+    try:
+        # -- continuous form with header and footer (30 rows, about 6 visible)
+        _ok(ft.cmd_open("frmItems", where="OrderID=1", inside_width=6000, inside_height=3400))
+        _ok(ft.cmd_click("frmItems", "txtName", row=3))
+        _ok(ft.cmd_keys([{"chars": "Row 3 typed"}], form="frmItems"))
+        moved = _ok(ft.cmd_click("frmItems", "txtName", row=4))
+        assert moved["form_state"]["current_record"] == 4
+        assert _saved_name("frmItems", 3) == "Row 3 typed"
+
+        checked = _ok(ft.cmd_click("frmItems", "chkDone", row=5))
+        assert checked["form_state"]["current_record"] == 5
+        assert _state("frmItems", controls=["chkDone"])["controls"]["chkDone"]["Value"] in (True, -1)
+
+        with pytest.raises(RuntimeError, match="not visible"):
+            ft.cmd_click("frmItems", "txtName", row=25)
+        _ok(ft.cmd_prepare("frmItems", [{"goto": 25}]))
+        far = _ok(ft.cmd_click("frmItems", "txtName", row=26))  # goto puts 25 on top
+        assert far["form_state"]["current_record"] == 26
+
+        # header button and text box, then a detail row with the remembered geometry
+        _ok(ft.cmd_click("frmItems", "cmdHdr"))
+        assert _state("frmItems", controls=["txtHdrClicks"])["controls"]["txtHdrClicks"]["Value"] == 1
+        in_header = _ok(ft.cmd_click("frmItems", "txtHdr"))
+        assert in_header["form_state"]["active_control"] == "txtHdr"
+        back = _ok(ft.cmd_click("frmItems", "txtName", row=27))
+        assert back.get("row_geometry", "").startswith("cached")
+        assert back["form_state"]["current_record"] == 27
+        assert back["form_state"]["active_control"] == "txtName"
+        _ok(ft.cmd_click("frmItems", "txtFooter"))
+        assert _state("frmItems")["active_control"] == "txtFooter"
+        _ok(ft.cmd_open("frmItems", action="close"))
+
+        # -- datasheet: calibrated click, typing, Down saves
+        _ok(ft.cmd_open("frmItemsDS", view="datasheet", where="OrderID=1",
+                            inside_width=6000, inside_height=3400))
+        with pytest.raises(RuntimeError, match="calibrate"):
+            ft.cmd_click("frmItemsDS", "txtName", row=4)
+        _ok(ft.cmd_prepare("frmItemsDS", [{"calibrate": "txtName"}]))
+        cell = _ok(ft.cmd_click("frmItemsDS", "txtName", row=4))
+        assert cell["form_state"]["current_record"] == 4
+        _ok(ft.cmd_keys([{"chars": "Grid 4"}, {"key": "down"}], form="frmItemsDS"))
+        assert _state("frmItemsDS")["current_record"] == 5
+        assert _saved_name("frmItemsDS", 4) == "Grid 4"
+        _ok(ft.cmd_open("frmItemsDS", action="close"))
+
+        # -- subforms: order 2 has 3 items
+        _ok(ft.cmd_open("frmOrderItems", where="ID=2", inside_width=9800, inside_height=4400))
+        entered = _ok(ft.cmd_click("frmOrderItems", "sfrItems.txtName", row=2))
+        assert len(entered["clicks"]) == 2  # focus in, then the row
+        assert entered["form_state"]["active_control"] == "sfrItems"
+        assert _state("frmOrderItems", "sfrItems")["current_record"] == 2
+        _ok(ft.cmd_keys([{"chars": "Sub 2"}], form="frmOrderItems"))
+        inside = _ok(ft.cmd_click("frmOrderItems", "sfrItems.chkDone", row=3))
+        assert len(inside["clicks"]) == 1  # focus already inside
+        sub = _state("frmOrderItems", "sfrItems", controls=["chkDone"])
+        assert sub["current_record"] == 3
+        assert sub["controls"]["chkDone"]["Value"] in (True, -1)
+        _ok(ft.cmd_click("frmOrderItems", "txtCustomer"))  # leaving the subform saves
+        assert _saved_name("frmOrderItems", 2, subform="sfrItems") == "Sub 2"
+        assert _saved_name("frmOrderItems", 1, subform="sfrItems") == "Item 01"
+
+        _ok(ft.cmd_click("frmOrderItems", "sfrItems.txtName", row="new"))
+        assert _state("frmOrderItems", "sfrItems")["current_record"] == 4
+        _ok(ft.cmd_keys([{"chars": "Sub new"}], form="frmOrderItems"))
+        _ok(ft.cmd_click("frmOrderItems", "txtCustomer"))
+        assert _state("frmOrderItems", "sfrItems")["record_count"] == 4
+        assert _saved_name("frmOrderItems", 4, subform="sfrItems") == "Sub new"
+
+        # datasheet subform: calibrate, focus back to the main form, then a two-step click
+        _ok(ft.cmd_prepare("frmOrderItems", [{"calibrate": "txtName"}], subform="sfrItemsDS"))
+        # a mouse click sometimes does not leave a datasheet subform (not reproducible at will):
+        # then it is reported, never silent
+        leave = _ok(ft.cmd_click("frmOrderItems", "txtCustomer"))
+        if leave["form_state"]["active_control"] != "txtCustomer":
+            assert "did not move the focus" in leave["warnings"][0]
+            _ok(ft.cmd_prepare("frmOrderItems", [{"focus": "txtCustomer"}]))
+        two_step = _ok(ft.cmd_click("frmOrderItems", "sfrItemsDS.txtName", row=3))
+        assert len(two_step["clicks"]) == 2
+        assert two_step["form_state"]["active_control"] == "sfrItemsDS"
+        _ok(ft.cmd_keys([{"chars": "DS 3"}], form="frmOrderItems"))
+        _ok(ft.cmd_prepare("frmOrderItems", [{"focus": "txtCustomer"}]))  # leaving saves
+        assert _saved_name("frmOrderItems", 3, subform="sfrItemsDS") == "DS 3"
+    finally:
+        stopped = ft.cmd_session("stop")
+    assert stopped["stopped"] is True
+    assert pid not in _list_msaccess_pids()
+
+
+def _fg(result: dict) -> dict:
+    """Like _ok, but a dialog may be open."""
+    assert result.get("error") is None, result
+    assert result["foreground_ok"] is True, result
+    return result
+
+
+def _box(result: dict) -> dict:
+    """The open message box of a result."""
+    assert result["dialog"], result
+    boxes = [d for d in result["dialog"]["dialogs"] if d.get("class") == "#32770"]
+    assert boxes, result["dialog"]
+    return boxes[0]
+
+
+def _result_text():
+    return _state("frmChecks", controls=["txtResult"])["controls"]["txtResult"]["Value"]
+
+
+@pytest.mark.parametrize("window_state", ["hidden", "behind"])
+def test_dialogs_without_foreground(database, window_state):
+    started = _ok(ft.cmd_session("start", open_path=str(database), window_state=window_state))
+    pid = started["pid"]
+    try:
+        _ok(ft.cmd_open("frmChecks", inside_width=6500, inside_height=3000))
+
+        # BeforeUpdate MsgBox raised by a COM save (precondition): Yes -> the blocked call finishes, saved
+        _ok(ft.cmd_prepare("frmChecks", [{"goto": 1}, {"value": {"txtNote": "ask yes"}}]))
+        blocked = _fg(ft.cmd_prepare("frmChecks", [{"save": True}]))
+        assert "blocked" in blocked
+        assert _box(blocked)["title"] == "Confirm save"
+        answered = _ok(ft.cmd_dialog("answer", button="yes", form="frmChecks"))
+        assert answered["dialog_closed"] is True
+        assert answered["pending_calls"][0]["status"] == "ok"
+        assert answered["form_state"]["dirty"] is False
+
+        # same box raised by the user (PageDown leaves the record): No -> Cancel, record stays dirty
+        _ok(ft.cmd_click("frmChecks", "txtNote"))
+        typed = _fg(ft.cmd_keys([{"chars": "ask no"}, {"key": "pagedown"}], form="frmChecks"))
+        assert _box(typed)["title"] == "Confirm save"
+        refused = _ok(ft.cmd_dialog("answer", button="no", form="frmChecks"))
+        assert refused["form_state"]["dirty"] is True
+        assert refused["form_state"]["current_record"] == 1
+        _ok(ft.cmd_keys([{"key": "escape"}, {"key": "escape"}], form="frmChecks"))
+        assert _state("frmChecks")["dirty"] is False
+
+        # required field: Access refuses the save without any message -> warning
+        _ok(ft.cmd_prepare("frmChecks", [{"goto": "new"}]))
+        _ok(ft.cmd_click("frmChecks", "txtNote"))
+        silent = _ok(ft.cmd_keys([{"chars": "no code"}, {"key": "pagedown"}], form="frmChecks"))
+        assert any("record not saved" in w for w in silent.get("warnings", [])), silent
+        _ok(ft.cmd_keys([{"key": "escape"}, {"key": "escape"}], form="frmChecks"))
+        _ok(ft.cmd_prepare("frmChecks", [{"goto": 1}]))
+
+        # MsgBox from a button: Cancel
+        shown = _fg(ft.cmd_click("frmChecks", "cmdMsg"))
+        assert {b["name"] for b in _box(shown)["buttons"]} == {"IDYES", "IDNO", "IDCANCEL"}
+        guarded = ft.cmd_click("frmChecks", "txtNote")
+        assert "message box" in guarded["error"]  # no input while the box is open
+        _ok(ft.cmd_dialog("answer", button="cancel"))
+        assert _result_text() == "msg 2"
+
+        # InputBox: with text, then cancelled
+        _fg(ft.cmd_click("frmChecks", "cmdInput"))
+        _ok(ft.cmd_dialog("answer", button="ok", text="Ann"))
+        assert _result_text() == "input Ann"
+        _fg(ft.cmd_click("frmChecks", "cmdInput"))
+        _ok(ft.cmd_dialog("answer", button="cancel"))
+        assert _result_text() == "input "
+
+        # two boxes in a row: vbOKOnly (OK has id 2), then Yes/No
+        _fg(ft.cmd_click("frmChecks", "cmdTwo"))
+        first = _fg(ft.cmd_dialog("answer", button="ok"))
+        assert first["answered"]["title"] == "First box"
+        assert _box(first)["title"] == "Second box"
+        _ok(ft.cmd_dialog("answer", button="no"))
+        assert _result_text() == "two 7"
+
+        # acDialog form: only it takes input; filled in like any form
+        popup = _fg(ft.cmd_click("frmChecks", "cmdPopup"))
+        assert popup["dialog"]["dialogs"][0]["class"] == "OFormPopup"
+        assert "frmPopup" in ft.cmd_click("frmChecks", "txtNote")["error"]
+        _fg(ft.cmd_click("frmPopup", "txtAnswer"))
+        _fg(ft.cmd_keys([{"chars": "pop"}], form="frmPopup"))
+        _ok(ft.cmd_click("frmPopup", "cmdOK"))
+        assert _result_text() == "popup pop"
+    finally:
+        stopped = ft.cmd_session("stop")
+    assert stopped["stopped"] is True
+    assert pid not in _list_msaccess_pids()
+
+
+# -- attach to a running instance, window state 'front' ---------------------------------------------
+
+def _start_caller_instance(path: Path):
+    """An Access instance as a caller (e.g. a check script) would open it: own process, hidden."""
+    import win32com.client
+
+    before = _list_msaccess_pids()
+    app = win32com.client.DispatchEx("Access.Application")
+    pid = _get_com_pid(app)
+    assert pid and pid not in before, "COM returned an Access that was already running"
+    app.OpenCurrentDatabase(str(path))
+    return app, pid
+
+
+def _quit_caller_instance(app, pid) -> None:
+    try:
+        app.Quit(2)
+    finally:
+        if not _wait_pid_gone(pid, 15):
+            os.system(f"taskkill /F /PID {pid} >NUL 2>&1")
+
+
+def test_attach_to_running_instance(database):
+    copy = LIVE_DIR / "Caller.accdb"
+    _copy_with_retry(database, copy)
+    app, pid = _start_caller_instance(copy)
+    try:
+        # by path: the instance that has the file open; nothing copied
+        started = _ok(ft.cmd_session("start", attach_path=str(copy)))
+        assert started["pid"] == pid and started["attached"] is True
+        _ok(ft.cmd_open("frmOrders", inside_width=7000, inside_height=4500))
+        _ok(ft.cmd_click("frmOrders", "cmdCount"))
+        assert _value("txtClicks") == 1
+        stopped = ft.cmd_session("stop")
+        assert stopped == {"stopped": True, "pid": pid, "detached": True}
+        assert pid in _list_msaccess_pids(), "stop must not end an attached instance"
+
+        # by pid (and both): same instance, state kept from the first attach
+        _ok(ft.cmd_session("start", attach_pid=pid, attach_path=str(copy)))
+        _ok(ft.cmd_click("frmOrders", "cmdCount"))
+        assert _value("txtClicks") == 2
+        ft.cmd_session("stop")
+        assert pid in _list_msaccess_pids()
+
+        # the caller still drives its instance
+        assert app.Forms("frmOrders").Controls("txtClicks").Value == 2
+    finally:
+        ft.cmd_session("stop")
+        _quit_caller_instance(app, pid)
+    assert pid not in _list_msaccess_pids()
+
+
+def test_attach_without_match(database):
+    with pytest.raises(RuntimeError, match="no running Access instance"):
+        ft.cmd_session("start", attach_path=str(database))
+    assert ft._session is None
+
+
+def test_front_window_state(database):
+    started = ft.cmd_session("start", open_path=str(database), window_state="front")
+    pid = started["pid"]
+    try:
+        assert started.get("error") is None, started
+        assert started["foreground_ok"] is True and started["allow_foreground"] is True
+        assert started["access_in_foreground"] is True, started  # foreground lock lifted by activate_window
+        assert ft.cmd_open("frmOrders", inside_width=7000, inside_height=4500).get("error") is None
+        assert ft.cmd_click("frmOrders", "cmdCount").get("error") is None
+        assert ft.cmd_keys([{"key": "enter"}]).get("error") is None
+        state = ft.cmd_state("frmOrders", controls=["txtClicks"])
+        assert state["foreground_ok"] is True
+        assert state["form_state"]["controls"]["txtClicks"]["Value"] == 2
+    finally:
+        stopped = ft.cmd_session("stop")
+    assert stopped["stopped"] is True
+    assert pid not in _list_msaccess_pids()
+
+
+def test_screen_recording_pace_and_cursor(database):
+    """front + show_cursor + pace: the real cursor ends on the clicked control; configure changes the speed."""
+    import win32api
+
+    started = ft.cmd_session("start", open_path=str(database), window_state="front", typing_cps=15,
+                             cursor_seconds=0.6, action_pause=0.6, show_cursor=True)
+    pid = started["pid"]
+    try:
+        assert started.get("error") is None, started
+        assert started["settings"]["base"]["action_pause"] == 0.6 and started["settings"]["show_cursor"] is True
+        assert ft.cmd_open("frmOrders", inside_width=7000, inside_height=4500).get("error") is None
+        t0 = time.monotonic()
+        clicked = ft.cmd_click("frmOrders", "txtCustomer")
+        assert clicked.get("error") is None, clicked
+        assert time.monotonic() - t0 >= 0.6  # action_pause of the base setting
+        window = clicked["clicks"][-1]
+        hwnd = ft._session.app.Forms("frmOrders").Hwnd
+        x, y = win32api.GetCursorPos()
+        left, top, right, bottom = w32.window_rect(int(hwnd))
+        assert left <= x < right and top <= y < bottom, (x, y, window)
+
+        changed = ft.cmd_session("configure", speed=3)
+        assert changed["settings"]["effective"]["action_pause"] == 0.2
+        assert changed["settings"]["base"]["typing_cps"] == 15.0  # base setting kept
+        assert ft.cmd_keys([{"chars": "Rec"}, {"key": "tab"}], form="frmOrders").get("error") is None
+        state = ft.cmd_state("frmOrders", controls=["txtCustomer"])
+        assert state["form_state"]["controls"]["txtCustomer"]["Value"] == "Rec"
+        assert ft.cmd_session("status")["settings"]["speed"] == 3.0
+    finally:
+        stopped = ft.cmd_session("stop")
+    assert stopped["stopped"] is True
+    assert pid not in _list_msaccess_pids()
