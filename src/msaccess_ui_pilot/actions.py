@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional
 
 from . import geometry as geo
 from . import win32 as w32
+from .hittest import FormHitTest
 from .session import FormTestSession, log
 
 AC_FORM = 2
@@ -696,6 +697,110 @@ def _focus_entry_click(app: Any, form: str, control: str, inner: int, x: int, y:
     return [(top, *w32.map_client_point(inner, top, x, y))]
 
 
+def _section_left(frm: Any) -> Optional[float]:
+    try:
+        return float(frm.CurrentSectionLeft)
+    except Exception:  # noqa: BLE001 - then without horizontal scrolling
+        return None
+
+
+def _stretching(frm: Any, section: int) -> tuple[int, int]:
+    """Number of controls of a section anchored to both sides (horizontally, vertically)."""
+    horizontal = vertical = 0
+    for i in range(frm.Controls.Count):
+        ctl = frm.Controls(i)
+        try:
+            if ctl.Section == section:
+                horizontal += ctl.HorizontalAnchor == AC_ANCHOR_BOTH
+                vertical += ctl.VerticalAnchor == AC_ANCHOR_BOTH
+        except Exception:  # noqa: BLE001 - control type without anchors
+            continue
+    return horizontal, vertical
+
+
+def _control_at(frm: Any, hit: FormHitTest, x: int, y: int) -> Optional[str]:
+    """Names of the control(s) with the rectangle that the hit test reports at a point."""
+    rect = hit.rect_at(x, y)
+    if rect is None:
+        return None
+    names = []
+    for i in range(frm.Controls.Count):
+        ctl = frm.Controls(i)
+        try:
+            if hit.control_rect(ctl) == rect:
+                names.append(ctl.Name)
+        except Exception:  # noqa: BLE001 - control without a location
+            continue
+    return " or ".join(names) or None
+
+
+OUT_OF_VIEW = ("{control} is outside the visible part of the form and scrolling did not bring it into view; the "
+               "click was sent anyway, but a user could not click there. Use a larger Access window or move the "
+               "focus to the control first")
+
+
+def _scroll_into_view(frm: Any, ctl: Any, hwnd: int, hit: FormHitTest) -> bool:
+    """Scroll page by page, like with the scroll bars, until the center of the
+    control is in the form window (single forms).  Fires no events; the focus stays."""
+    width, height = w32.client_size(hwnd)
+    for _ in range(MAX_SCROLL_PAGES):
+        x, y, w, h = hit.control_rect(ctl)
+        cx, cy = x + w // 2, y + h // 2
+        if 0 <= cx < width and 0 <= cy < height:
+            return True
+        horizontal = not 0 <= cx < width
+        w32.post_scroll_page(hwnd, horizontal, forward=(cx >= width) if horizontal else (cy >= height))
+        end = time.monotonic() + 0.5
+        while hit.control_rect(ctl) == (x, y, w, h):
+            if time.monotonic() > end:
+                return False  # at the end, or the form does not scroll
+            time.sleep(0.02)
+    return False
+
+
+def _real_point(frm: Any, ctl: Any, hwnd: int, section: geo.Rect, dpi: int,
+                x_frac: float, y_frac: float) -> Optional[tuple[int, int, bool]]:
+    """Where a control of a single form, header or footer really is: scrolled,
+    moved or stretched by anchoring; (x, y, in view).  None if Access does not
+    tell (then the design position is used); ControlNotReachable if a user
+    could not click it."""
+    try:
+        hit = FormHitTest(hwnd)
+        design = hit.control_rect(ctl)
+        checked = ctl.ControlType in FOCUSABLE and bool(ctl.Enabled) and bool(ctl.Visible)
+        place, in_view = design, True
+        if frm.DefaultView == DEFAULT_VIEW_CONTINUOUS:
+            # header/footer: accLocation is shifted by the rows, it only identifies the control
+            left, top = geo.control_point(section, ctl.Left, ctl.Top, 0, 0, dpi)
+            scrolled = _section_left(frm)
+            if scrolled is not None:
+                left = geo.twips_to_px(scrolled + ctl.Left, dpi)
+            place = (left, top, design[2], design[3])
+        elif checked and design[2] > 0 and design[3] > 0:
+            in_view = _scroll_into_view(frm, ctl, hwnd, hit)
+            place = design = hit.control_rect(ctl)
+        extra = (max(0, section[2] - geo.twips_to_px(frm.Width, dpi)),
+                 max(0, section[3] - geo.twips_to_px(_section_height(frm, ctl.Section), dpi)))
+    except Exception:  # noqa: BLE001 - no accessible object
+        return None
+    if design[2] <= 0 or design[3] <= 0:
+        return None
+    x, y = int(place[0] + place[2] * x_frac), int(place[1] + place[3] * y_frac)
+    if not checked or not in_view:
+        return x, y, in_view
+    stretched = any(extra) and (x_frac, y_frac) != (0.5, 0.5)  # e.g. the arrow of a stretched combo box
+    if hit.rect_at(x, y) == design and not stretched:
+        return x, y, True
+    area = geo.find_control(hit.rect_at, design, extra, _stretching(frm, ctl.Section), place=place)
+    if area is None:
+        other = _control_at(frm, hit, x, y)
+        raise geo.ControlNotReachable(
+            f"{ctl.Name} cannot be clicked, nothing was sent: "
+            + (f"{other} lies over it" if other else "it is covered or on another tab page")
+            + ". A user could not click it either.")
+    return int(area[0] + area[2] * x_frac), int(area[1] + area[3] * y_frac), True
+
+
 def _click_plan(app: Any, form: str, control: str, row=None,
                 x_frac: float = 0.5, y_frac: float = 0.5) -> dict:
     """Clicks needed for one user click on a control: [(window, x, y), ...] in
@@ -710,7 +815,7 @@ def _click_plan(app: Any, form: str, control: str, row=None,
         (h, w32.rect_in(h, hwnd)) for h in w32.direct_children(hwnd, "OFormSub"))
     section = geo.section_name(ctl.Section)
     rect = sections[section][1]
-    cached = False
+    cached, in_view = False, True
     if section == "detail" and frm.DefaultView == DEFAULT_VIEW_CONTINUOUS:
         current, section_top, cached = _detail_rows(frm)
         if row == "new":
@@ -718,17 +823,25 @@ def _click_plan(app: Any, form: str, control: str, row=None,
         x, y = geo.continuous_row_point(
             rect, ctl.Left, ctl.Top, ctl.Width, ctl.Height, dpi,
             row=row or current, current_record=current, current_section_top=section_top,
-            detail_height=_section_height(frm, 0), x_frac=x_frac, y_frac=y_frac)
+            detail_height=_section_height(frm, 0), x_frac=x_frac, y_frac=y_frac,
+            section_left=_section_left(frm))
         if "." in control:
             # continuous subform: the outer OForm would only bring the focus in
             return {"clicks": _focus_entry_click(app, form, control, hwnd, x, y) + [(hwnd, x, y)],
                     "cached": cached}
     else:
-        x, y = geo.control_point(rect, ctl.Left, ctl.Top, ctl.Width, ctl.Height, dpi, x_frac, y_frac)
+        real = _real_point(frm, ctl, hwnd, rect, dpi, x_frac, y_frac)
+        if real:
+            x, y, in_view = real
+        else:
+            x, y = geo.control_point(rect, ctl.Left, ctl.Top, ctl.Width, ctl.Height, dpi, x_frac, y_frac)
     top = geo.outermost_form(_parent_chain(hwnd)) or hwnd
     if top != hwnd:
         x, y = w32.map_client_point(hwnd, top, x, y)
-    return {"clicks": [(top, x, y)], "cached": cached}
+    plan = {"clicks": [(top, x, y)], "cached": cached}
+    if not in_view:
+        plan["warning"] = OUT_OF_VIEW.format(control=control)
+    return plan
 
 
 def _click_target(app: Any, form: str, control: str, row=None,
@@ -738,6 +851,9 @@ def _click_target(app: Any, form: str, control: str, row=None,
 
 
 AC_OPTION_GROUP = 107
+AC_ANCHOR_BOTH = 2
+MAX_SCROLL_PAGES = 20
+TOGGLES = (105, 106, 122)  # option, check, toggle
 FOCUSABLE = (104, 105, 106, 109, 110, 111, 122)  # button, option, check, text, list, combo, toggle
 
 
@@ -761,6 +877,32 @@ def _focus_missed(app: Any, form: str, control: str) -> Optional[str]:
     return (f"the click did not move the focus to {control} (focus is on {active}). Seen when leaving "
             "a datasheet subform; move the focus with msaccess_ui_pilot_prepare "
             f"[{{\"focus\": \"{control.split('.')[-1]}\"}}] (fires Exit/update events) instead")
+
+
+def _toggle_state(app: Any, form: str, control: str) -> Optional[dict]:
+    """Value of a check box, option or toggle button (in an option group: of the
+    group, with the value the control stands for); None for other controls."""
+    _, ctl = _resolve(app, form, control)
+    if ctl.ControlType not in TOGGLES:
+        return None
+    try:
+        group = ctl.Parent
+        if group.ControlType == AC_OPTION_GROUP:
+            return {"value": _jsonable(group.Value), "option": _jsonable(ctl.OptionValue)}
+    except Exception:  # noqa: BLE001 - no parent control (the form)
+        pass
+    return {"value": _jsonable(ctl.Value)}
+
+
+def toggle_warning(control: str, before: dict, after: dict) -> Optional[str]:
+    """Warning if a click did not switch a check box, option or toggle button."""
+    if "option" in after:
+        if after["value"] == after["option"]:
+            return None  # chosen now, or was already
+    elif before["value"] != after["value"]:
+        return None
+    return (f"the click did not change {control}: the value still is {after['value']!r}. It may be locked, or an "
+            "event procedure refused or reset the value")
 
 
 def _select_all(app: Any) -> Optional[str]:
@@ -833,6 +975,15 @@ def _snapshot(session: FormTestSession, form: Optional[str]) -> Optional[dict]:
         return None
 
 
+def _toggle_snapshot(session: FormTestSession, form: str, control: str) -> Optional[dict]:
+    if _is_blocked(session):
+        return None
+    try:
+        return _call(session, "control value", lambda app: _toggle_state(app, form, control), timeout=3.0)
+    except Exception:  # noqa: BLE001 - e.g. the click closed the form
+        return None
+
+
 def _click_leaving(form: str, control: str, row) -> Callable[[str, tuple], bool]:
     """A click leaves every dirty record outside the clicked (sub)form, and in
     the clicked form when it targets another row."""
@@ -863,6 +1014,8 @@ def cmd_click(form: str, control: str, double: bool = False, select_all: bool = 
         return _blocked_result(session, form, exc)
     clicks = plan["clicks"]
     before = _snapshot(session, form)
+    # another row is another record: its value is not the one read here
+    toggle = _toggle_snapshot(session, form, control) if row is None and not double else None
     done = []
     for index, (target, x, y) in enumerate(clicks):
         last = index == len(clicks) - 1
@@ -874,13 +1027,21 @@ def cmd_click(form: str, control: str, double: bool = False, select_all: bool = 
     extra = {"clicked": control, "clicks": done}
     if plan["cached"]:
         extra["row_geometry"] = "cached (focus was in the header/footer)"
+    if plan.get("warning"):
+        extra["warnings"] = [plan["warning"]]
     if not _is_blocked(session):
         try:
             missed = _call(session, "focus check", lambda app: _focus_missed(app, form, control), timeout=3.0)
         except Exception:  # noqa: BLE001 - e.g. the click closed the form
             missed = None
         if missed:
-            extra["warnings"] = [missed]
+            extra.setdefault("warnings", []).append(missed)
+        switched = _toggle_snapshot(session, form, control) if toggle else None
+        if switched:
+            extra["value"] = {"before": toggle["value"], "after": switched["value"]}
+            unchanged = toggle_warning(control, toggle, switched)
+            if unchanged:
+                extra.setdefault("warnings", []).append(unchanged)
         after = _snapshot(session, form)
         if before and after:
             unsaved = unsaved_warnings(before, after, _click_leaving(form, control, row))

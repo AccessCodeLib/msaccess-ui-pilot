@@ -40,11 +40,14 @@ WM_KEYDOWN = 0x0100
 WM_KEYUP = 0x0101
 WM_CHAR = 0x0102
 WM_COMMAND = 0x0111
+WM_HSCROLL = 0x0114
+WM_VSCROLL = 0x0115
 WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 BM_CLICK = 0x00F5
+SB_PAGE_BACK, SB_PAGE_FORWARD = 2, 3  # SB_PAGELEFT/SB_PAGEUP, SB_PAGERIGHT/SB_PAGEDOWN
 MK_LBUTTON = 0x0001
 SMTO_ABORTIFHUNG = 0x0002
 GW_OWNER = 4
@@ -142,6 +145,7 @@ _oleacc.AccessibleObjectFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD, ct
 _oleacc.AccessibleObjectFromWindow.restype = ctypes.c_long  # HRESULT, checked by the caller
 
 OBJID_NATIVEOM = 0xFFFFFFF0
+OBJID_CLIENT = 0xFFFFFFFC
 IID_IDISPATCH = "{00020400-0000-0000-C000-000000000046}"
 SW_SHOWNORMAL = 1
 
@@ -549,10 +553,20 @@ def native_om_pointer(hwnd: int) -> int:
     window (OMain) the Application object of that instance.  0 if none.
 
     The caller owns one reference and must release it (release_pointer)."""
+    return _object_pointer(hwnd, OBJID_NATIVEOM)
+
+
+def accessible_pointer(hwnd: int) -> int:
+    """Raw IDispatch pointer of the IAccessible object of a window's client
+    area.  0 if none.  Release it like native_om_pointer."""
+    return _object_pointer(hwnd, OBJID_CLIENT)
+
+
+def _object_pointer(hwnd: int, object_id: int) -> int:
     iid = (ctypes.c_byte * 16)()
     _ole32.IIDFromString(IID_IDISPATCH, ctypes.byref(iid))
     ptr = ctypes.c_void_p()
-    result = _oleacc.AccessibleObjectFromWindow(hwnd, OBJID_NATIVEOM, ctypes.byref(iid), ctypes.byref(ptr))
+    result = _oleacc.AccessibleObjectFromWindow(hwnd, object_id, ctypes.byref(iid), ctypes.byref(ptr))
     if result != 0:
         return 0
     return ptr.value or 0
@@ -629,6 +643,11 @@ def post_key(hwnd: int, key, delay: float = 0.01) -> None:
     time.sleep(delay)
     post(hwnd, WM_KEYUP, vk, key_lparam(vk, True))
     time.sleep(delay)
+
+
+def post_scroll_page(hwnd: int, horizontal: bool, forward: bool) -> None:
+    """Scroll a form window by one page, like a click into its scroll bar."""
+    post(hwnd, WM_HSCROLL if horizontal else WM_VSCROLL, SB_PAGE_FORWARD if forward else SB_PAGE_BACK, 0)
 
 
 def post_click(hwnd: int, x: int, y: int, double: bool = False) -> None:

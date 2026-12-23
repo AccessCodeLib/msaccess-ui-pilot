@@ -94,3 +94,53 @@ def test_outermost_form_of_a_subform():
 
 def test_outermost_form_none_without_oform():
     assert g.outermost_form([(5, "OGrid"), (2, "MDIClient")]) is None
+
+
+# -- find_control: anchored and covered controls ---------------------------------------------
+
+def _surface(*placed):
+    """Hit test of a fake form: (design rect, real rect) pairs, the topmost first."""
+    def rect_at(x, y):
+        return next((design for design, real in placed if g.point_in_rect(x, y, real)), None)
+    return rect_at
+
+
+def test_find_control_that_did_not_move():
+    check = (100, 50, 40, 56)
+    assert g.find_control(_surface((check, check)), check) == check
+
+
+def test_find_control_shifted_by_equal_shares():
+    # numbers of a real form: three lists share 274 px, 496 px more width
+    lists = [((8, y, 1904, 120), (8, y + k * 91, 2400, 211)) for k, y in enumerate((518, 711, 904))]
+    checks = [((1664, y, 40, 56), (2160, y + k * 91, 40, 56)) for k, y in enumerate((453, 646, 839))]
+    for design, real in checks:
+        assert g.find_control(_surface(*lists, *checks), design, extra=(496, 274), stretching=(3, 3)) == real
+
+
+def test_find_control_at_an_unexpected_place():
+    design, real = (100, 50, 40, 40), (237, 163, 40, 40)
+    assert g.find_control(_surface((design, real)), design, extra=(300, 300)) == real
+
+
+def test_find_control_stretched():
+    design, real = (100, 50, 200, 40), (100, 50, 500, 40)
+    assert g.find_control(_surface((design, real)), design, extra=(300, 0), stretching=(1, 0)) == real
+
+
+def test_find_control_covered():
+    check, label = (100, 50, 32, 40), (5, 50, 60, 40)
+    surface = _surface((label, (5, 50, 600, 40)), (check, check))
+    assert g.find_control(surface, check, extra=(400, 0), stretching=(1, 0)) is None
+
+
+def test_find_control_partly_covered_uses_the_free_part():
+    check, label = (100, 50, 40, 40), (5, 50, 60, 40)
+    x, y, width, height = g.find_control(_surface((label, (5, 50, 120, 40)), (check, check)), check)
+    assert (x, y, width, height) == (125, 50, 15, 40)
+
+
+def test_continuous_row_with_horizontal_scrolling():
+    x, _ = g.continuous_row_point((38, 0, 1000, 500), 6000, 0, 300, 300, 192, row=1, current_record=1,
+                                    current_section_top=0, detail_height=400, section_left=-4327)
+    assert x == g.twips_to_px(-4327 + 6150, 192)

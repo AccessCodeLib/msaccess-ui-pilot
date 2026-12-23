@@ -15,6 +15,8 @@ Tested with Microsoft 365 Access x64 and Python 3.12.
 
 - **Input** (the action under test) is sent only as window messages to the Access windows
   (`PostMessage` / `SendMessageTimeout`): clicks at the position of a control, keys to the focus window.
+  The position is checked with a hit test: scrolled forms and anchored controls are clicked where they really are,
+  a control covered by another one is an error (a user could not click it either).
   No `SendKeys`, `SendInput`, `keybd_event`, `mouse_event`. The cursor does not move (unless `show_cursor` is on)
   and the user can keep working.
 - **Preconditions** may bypass events on purpose (`OpenForm`, `Bookmark`, `SetFocus`, `Value`).

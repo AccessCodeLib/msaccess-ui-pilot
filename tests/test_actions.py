@@ -449,3 +449,16 @@ def test_keys_without_form_are_not_checked(session, posted, monkeypatch):
     monkeypatch.setattr(session.app, "Screen", None, raising=False)
     assert "error" not in ft.cmd_keys([{"chars": "a"}])
     assert posted
+
+
+# -- value of check boxes and options after a click --------------------------------------------
+
+@pytest.mark.parametrize("before, after, warns", [
+    ({"value": 0}, {"value": -1}, False),
+    ({"value": 0}, {"value": 0}, True),
+    ({"value": 1, "option": 2}, {"value": 2, "option": 2}, False),
+    ({"value": 2, "option": 2}, {"value": 2, "option": 2}, False),  # was chosen already
+    ({"value": 1, "option": 2}, {"value": 1, "option": 2}, True),
+])
+def test_toggle_warning(before, after, warns):
+    assert bool(ft.toggle_warning("chkPaid", before, after)) is warns

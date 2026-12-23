@@ -145,6 +145,7 @@ def _build_database(path: Path) -> None:
         app.DoCmd.Rename("frmOrders", AC_FORM, name)
         _build_item_forms(app, db)
         _build_dialog_forms(app, db)
+        _build_anchor_forms(app)
     finally:
         try:
             app.Quit(2)
@@ -262,6 +263,33 @@ def _build_dialog_forms(app, db) -> None:
         else:
             frm.PopUp = True
             frm.Modal = True
+        app.DoCmd.Close(AC_FORM, name, AC_SAVE_YES)
+
+
+def _build_anchor_forms(app) -> None:
+    """frmAnchors: check boxes that anchoring moves or covers in a wide window;
+    frmWide: wider than the window, so it scrolls."""
+    _new_form(app, "", VIEW_SINGLE, "frmAnchors", [
+        (AC_TEXT_BOX, "txtFirst", AC_DETAIL, 200, 100, 1500, ""),
+        (AC_CHECK_BOX, "chkRight", AC_DETAIL, 6000, 100, 300, ""),
+        (AC_CHECK_BOX, "chkCovered", AC_DETAIL, 4000, 700, 300, ""),
+        (AC_LABEL, "lblCover", AC_DETAIL, 200, 700, 3000, ""),  # created later: lies on top
+    ])
+    _new_form(app, "", VIEW_SINGLE, "frmWide", [
+        (AC_TEXT_BOX, "txtLeft", AC_DETAIL, 200, 100, 1500, ""),
+        (AC_CHECK_BOX, "chkLeft", AC_DETAIL, 200, 700, 300, ""),
+        (AC_TEXT_BOX, "txtFarRight", AC_DETAIL, 28000, 100, 1500, ""),
+        (AC_CHECK_BOX, "chkFarRight", AC_DETAIL, 28000, 700, 300, ""),
+    ])
+    for name, boxes in (("frmAnchors", ("chkRight", "chkCovered")), ("frmWide", ("chkLeft", "chkFarRight"))):
+        app.DoCmd.OpenForm(name, 1)
+        frm = app.Forms(name)
+        for box in boxes:
+            frm.Controls(box).DefaultValue = "0"
+        if name == "frmAnchors":
+            frm.Controls("lblCover").Caption = "Label"
+            frm.Controls("lblCover").HorizontalAnchor = 2  # both: stretches to the right
+            frm.Controls("chkRight").HorizontalAnchor = 1  # right
         app.DoCmd.Close(AC_FORM, name, AC_SAVE_YES)
 
 
@@ -678,3 +706,38 @@ def test_screen_recording_pace_and_cursor(database):
         stopped = ft.cmd_session("stop")
     assert stopped["stopped"] is True
     assert pid not in _list_msaccess_pids()
+
+
+@pytest.fixture
+def own_session(database):
+    started = _ok(ft.cmd_session("start", open_path=str(database)))
+    try:
+        yield started
+    finally:
+        ft.cmd_session("stop")
+
+
+def test_click_finds_controls_moved_by_anchoring(own_session):
+    _ok(ft.cmd_open("frmAnchors"))
+    design_x = w32.dpi_for_window(w32.main_window(own_session["pid"])) * 6150 // 1440
+    clicked = _ok(ft.cmd_click("frmAnchors", "chkRight"))
+    assert clicked["clicks"][0]["point"][0] > design_x + 100, "the window is not wider than the form"
+    assert clicked["value"] == {"before": 0, "after": -1}
+    assert "warnings" not in clicked
+
+
+def test_covered_control_is_an_error(own_session):
+    _ok(ft.cmd_open("frmAnchors"))
+    with pytest.raises(RuntimeError, match="chkCovered cannot be clicked.*lblCover"):
+        ft.cmd_click("frmAnchors", "chkCovered")
+    assert _state("frmAnchors", controls=["chkCovered"])["controls"]["chkCovered"]["Value"] == 0
+
+
+def test_click_in_a_scrolled_form(own_session):
+    _ok(ft.cmd_open("frmWide"))
+    _ok(ft.cmd_prepare("frmWide", [{"focus": "txtFarRight"}]))  # Access scrolls to the right
+    for control in ("chkFarRight", "chkLeft", "chkFarRight"):
+        clicked = _ok(ft.cmd_click("frmWide", control))
+        assert clicked["value"]["before"] != clicked["value"]["after"], control
+        assert clicked["form_state"]["active_control"] == control
+        assert "warnings" not in clicked
