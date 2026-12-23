@@ -63,7 +63,7 @@ def msaccess_pids() -> set[int]:
     try:
         out = subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq MSACCESS.EXE", "/FO", "CSV", "/NH"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, errors="replace", timeout=10,
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return set()

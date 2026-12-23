@@ -295,3 +295,14 @@ def test_restore_active(monkeypatch, focus, iconic, is_own, needed):
     monkeypatch.setattr(fs.w32, "post", lambda *message: sent.append(message))
     assert session.restore_active() is needed
     assert sent == ([(0x1234, fs.w32.WM_ACTIVATEAPP, 1, 0)] if needed else [])
+
+
+@pytest.mark.parametrize("output, expected", [
+    (b"INFORMATION: Es werden keine Aufgaben ausgef\x81hrt.\r\n", set()),  # OEM code page, no Access running
+    (b'"MSACCESS.EXE","4711","Console","1","90.000 K"\r\n', {4711}),
+])
+def test_msaccess_pids_reads_localized_output(monkeypatch, output, expected):
+    run = fs.subprocess.run
+    code = f"import sys; sys.stdout.buffer.write({output!r})"
+    monkeypatch.setattr(fs.subprocess, "run", lambda args, **kwargs: run([sys.executable, "-c", code], **kwargs))
+    assert fs.msaccess_pids() == expected
