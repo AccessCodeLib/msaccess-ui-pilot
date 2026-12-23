@@ -68,6 +68,11 @@ def test_post_key_down_then_up(posted, monkeypatch):
     assert posted == [(7, w32.WM_KEYDOWN, 0x09, ("down", 0x09)), (7, w32.WM_KEYUP, 0x09, ("up", 0x09))]
 
 
+def test_post_key_space_is_one_char(posted):
+    w32.post_key(7, "space")  # key-down/up would press a button twice
+    assert posted == [(7, w32.WM_CHAR, ord(" "), 1)]
+
+
 def test_post_click_sequence(posted):
     w32.post_click(9, 10, 20)
     lp = w32.pack_point(10, 20)

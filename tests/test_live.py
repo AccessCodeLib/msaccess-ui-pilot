@@ -747,6 +747,16 @@ def test_click_and_keys_after_access_lost_the_foreground(database):
         _quit_caller_instance(app, other_pid)
 
 
+def test_space_key_acts_once(own_session):
+    _ok(ft.cmd_open("frmOrders", inside_width=7000, inside_height=4500))
+    _ok(ft.cmd_prepare("frmOrders", [{"focus": "cmdCount"}]))
+    _ok(ft.cmd_keys([{"key": "space"}], form="frmOrders"))
+    assert _value("txtClicks") == 1
+    _ok(ft.cmd_prepare("frmOrders", [{"focus": "chkPaid"}]))
+    _ok(ft.cmd_keys([{"key": "space"}], form="frmOrders"))
+    assert _value("chkPaid") in (True, -1)
+
+
 @pytest.fixture
 def own_session(database):
     started = _ok(ft.cmd_session("start", open_path=str(database)))

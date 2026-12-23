@@ -638,8 +638,12 @@ def post_chars(hwnd: int, text: str, delay: float = 0.01) -> None:
 
 
 def post_key(hwnd: int, key, delay: float = 0.01) -> None:
-    """Key press as posted WM_KEYDOWN/WM_KEYUP (goes through TranslateMessage)."""
+    """Key press as posted WM_KEYDOWN/WM_KEYUP (goes through TranslateMessage).
+    Space is a single WM_CHAR, see post_chars."""
     vk = resolve_key(key)
+    if vk == VK["space"]:
+        post_chars(hwnd, " ", delay=delay)
+        return
     post(hwnd, WM_KEYDOWN, vk, key_lparam(vk, False))
     time.sleep(delay)
     post(hwnd, WM_KEYUP, vk, key_lparam(vk, True))
