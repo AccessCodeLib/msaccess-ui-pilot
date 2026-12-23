@@ -461,8 +461,19 @@ class FormTestSession:
     def focus_window(self) -> int:
         hwnd = w32.focus_window(self.thread_id)
         if not hwnd:
-            raise RuntimeError("Access has no focus window (minimized, or nothing focused)")
+            raise RuntimeError("Access has no focus window (it lost the foreground, is minimized, or nothing "
+                               "is focused): no key was sent. Click the control first, then send the keys.")
         return hwnd
+
+    def restore_active(self) -> bool:
+        """Call before a click.  When the user switches from Access to another
+        program, Windows sends WM_ACTIVATEAPP 0; from then on Access sets no focus
+        window, not even after a click, and keys go nowhere.  Tell this instance that
+        it is active again; the click then sets the focus.  True if it was needed."""
+        if w32.focus_window(self.thread_id) or w32.is_iconic(self.main_hwnd) or self.foreground()["is_own"]:
+            return False
+        w32.post_app_active(self.main_hwnd)
+        return True
 
     # -- COM -----------------------------------------------------------------------------------
 

@@ -80,6 +80,9 @@ class _FakeSession:
         self.focus_calls += 1
         return 100 + self.focus_calls
 
+    def restore_active(self):
+        return False
+
     def stop(self):
         self.stopped = True
         self.running = False

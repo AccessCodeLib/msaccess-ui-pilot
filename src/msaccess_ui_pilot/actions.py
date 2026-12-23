@@ -1017,6 +1017,7 @@ def cmd_click(form: str, control: str, double: bool = False, select_all: bool = 
     # another row is another record: its value is not the one read here
     toggle = _toggle_snapshot(session, form, control) if row is None and not double else None
     done = []
+    session.restore_active()
     for index, (target, x, y) in enumerate(clicks):
         last = index == len(clicks) - 1
         _cursor_to(session, target, x, y)
@@ -1161,6 +1162,7 @@ def cmd_combo(form: str, control: str, row: Optional[int] = None, text: Optional
         target, x, y = _call(session, "combo target",
                              lambda app: _click_target(app, form, control, None, x_frac=0.5))
         known = frozenset(wd["hwnd"] for wd in w32.top_windows(session.pid))
+        session.restore_active()
         if text is not None:
             _cursor_to(session, target, x, y)
             w32.post_click(target, x, y)

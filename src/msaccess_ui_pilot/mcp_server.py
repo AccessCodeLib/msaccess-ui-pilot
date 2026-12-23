@@ -168,7 +168,8 @@ TOOLS = [
             "Type into the control that has the focus, via window messages: steps like "
             "[{\"chars\": \"Ann\"}, {\"key\": \"tab\"}]. Keys: enter, tab, escape, backspace, delete, "
             "up, down, left, right, home, end, pageup, pagedown, space, f1-f12. Note: in Access form "
-            "view Down moves to the next field, not the next record."
+            "view Down moves to the next field, not the next record. After Access lost the foreground there "
+            "is no focus window: the call fails, click the control first."
         ),
         inputSchema={
             "type": "object",

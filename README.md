@@ -48,6 +48,8 @@ Controls are addressed by name (`txtQty`, subform controls as `sfrItems.txtQty`)
 `{"action": "front"}` does the same for the running session, own or attached (e.g. an Access you started yourself).
 If Windows refuses, `front` reports an error; bring Access to the front by hand. `allow_foreground: true` allows
 the foreground without changing the window. Input stays window messages in every state.
+When Access loses the foreground, it has no focus window and keys fail; the next click restores the focus without
+bringing Access to the front.
 
 **Screen recordings:** by default input runs at full speed. For a recording, start with `window_state: "front"`
 (or attach and call `{"action": "front"}`) and set the pace in two steps: first the **base setting** (how typing,

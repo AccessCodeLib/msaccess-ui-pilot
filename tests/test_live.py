@@ -708,6 +708,45 @@ def test_screen_recording_pace_and_cursor(database):
     assert pid not in _list_msaccess_pids()
 
 
+def test_click_and_keys_after_access_lost_the_foreground(database):
+    """Another Access instance takes the foreground; input to the session must not touch it."""
+    copy = LIVE_DIR / "Caller.accdb"
+    _copy_with_retry(database, copy)
+    app, other_pid = _start_caller_instance(copy)
+    try:
+        app.DoCmd.OpenForm("frmOrders")
+        other = app.Forms("frmOrders")
+        other.Controls("txtQty").SetFocus()
+        other_main = w32.main_window(other_pid)
+        other_thread = w32.window_thread_pid(other_main)[0]
+
+        started = ft.cmd_session("start", open_path=str(database), window_state="front")
+        assert started.get("error") is None and started["access_in_foreground"] is True, started
+        assert ft.cmd_open("frmOrders", inside_width=7000, inside_height=4500).get("error") is None
+        assert ft.cmd_click("frmOrders", "txtQty").get("error") is None
+
+        assert w32.activate_window(other_main), "Windows refused the foreground to the other instance"
+        time.sleep(0.5)
+        other_focus = w32.focus_window(other_thread)
+        assert w32.focus_window(ft._session.thread_id) == 0, "the focus loss did not happen"
+        with pytest.raises(RuntimeError, match="no focus window.*Click the control first"):
+            ft.cmd_keys([{"chars": "x"}], form="frmOrders")
+
+        assert ft.cmd_click("frmOrders", "txtCustomer").get("error") is None
+        assert ft.cmd_keys([{"chars": "Ann"}, {"key": "tab"}], form="frmOrders").get("error") is None
+        state = ft.cmd_state("frmOrders", controls=["txtCustomer"])["form_state"]
+        assert state["controls"]["txtCustomer"]["Value"] == "Ann"
+
+        assert w32.foreground_info(other_pid)["is_own"] is True, "the other instance lost the foreground"
+        assert w32.focus_window(other_thread) == other_focus != 0
+        assert other.Controls("txtCustomer").Value == "Customer 1" and other.Dirty in (False, 0)
+        assert other.ActiveControl.Name == "txtQty"
+    finally:
+        other = None
+        ft.cmd_session("stop")
+        _quit_caller_instance(app, other_pid)
+
+
 @pytest.fixture
 def own_session(database):
     started = _ok(ft.cmd_session("start", open_path=str(database)))

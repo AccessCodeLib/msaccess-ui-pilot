@@ -36,6 +36,7 @@ WM_NULL = 0x0000
 WM_SETTEXT = 0x000C
 WM_GETTEXT = 0x000D
 WM_GETTEXTLENGTH = 0x000E
+WM_ACTIVATEAPP = 0x001C
 WM_KEYDOWN = 0x0100
 WM_KEYUP = 0x0101
 WM_CHAR = 0x0102
@@ -643,6 +644,12 @@ def post_key(hwnd: int, key, delay: float = 0.01) -> None:
     time.sleep(delay)
     post(hwnd, WM_KEYUP, vk, key_lparam(vk, True))
     time.sleep(delay)
+
+
+def post_app_active(main_hwnd: int) -> None:
+    """Tell one Access instance that it is the active application.  Nothing is
+    activated: foreground and focus of other processes stay as they are."""
+    post(main_hwnd, WM_ACTIVATEAPP, 1, 0)
 
 
 def post_scroll_page(hwnd: int, horizontal: bool, forward: bool) -> None:

@@ -278,3 +278,20 @@ def test_non_scalar_result_is_stringified(fake_pythoncom):
     result = fs.AsyncCall(_app_proxy(), "obj", lambda app: object()).wait(2)
     assert result["status"] == "ok" and isinstance(result["value"], str)
 
+
+@pytest.mark.parametrize("focus, iconic, is_own, needed", [
+    (0, False, False, True),  # lost the foreground
+    (9, False, False, False),
+    (0, True, False, False),
+    (0, False, True, False),
+])
+def test_restore_active(monkeypatch, focus, iconic, is_own, needed):
+    session = fs.FormTestSession()
+    session.pid, session.main_hwnd, session.thread_id = OWN_PID, 0x1234, 77
+    sent = []
+    monkeypatch.setattr(fs.w32, "focus_window", lambda thread_id: focus)
+    monkeypatch.setattr(fs.w32, "is_iconic", lambda hwnd: iconic)
+    monkeypatch.setattr(fs.w32, "foreground_info", lambda pid: {"is_own": is_own})
+    monkeypatch.setattr(fs.w32, "post", lambda *message: sent.append(message))
+    assert session.restore_active() is needed
+    assert sent == ([(0x1234, fs.w32.WM_ACTIVATEAPP, 1, 0)] if needed else [])
