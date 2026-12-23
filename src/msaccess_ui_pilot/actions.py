@@ -226,11 +226,33 @@ def _pause(session: FormTestSession) -> None:
         time.sleep(seconds)
 
 
+CURSOR_NOT_IN_FRONT = ("show_cursor is on, but the Access window of the session is not in the foreground: the real "
+                       "cursor would move over another window. Nothing was sent. Call session action 'front' "
+                       "(if Windows refuses, bring Access to the front by hand) and check foreground_ok, "
+                       "or turn show_cursor off with action 'configure'.")
+
+
+class _NotInFront(RuntimeError):
+    def __init__(self):
+        super().__init__("Access lost the foreground during the action; the cursor was not moved and the "
+                         "rest of the action was not sent. Check the form state, then bring Access to the front.")
+
+
+def _cursor_guard(session: FormTestSession, form: Optional[str]) -> Optional[dict]:
+    """A result instead of input when show_cursor is on and Access is not in front."""
+    if getattr(session, "show_cursor", False) and not session.foreground()["is_own"]:
+        return _result(session, form, error=CURSOR_NOT_IN_FRONT)
+    return None
+
+
 def _cursor_to(session: FormTestSession, hwnd: int, x: Optional[int] = None, y: Optional[int] = None) -> None:
     """With show_cursor: move the real cursor to client point (x, y) of hwnd,
-    or to the window's center.  The click itself stays a window message."""
+    or to the window's center.  The click itself stays a window message.
+    Raises _NotInFront instead of moving the cursor over another window."""
     if not getattr(session, "show_cursor", False):
         return
+    if not session.foreground()["is_own"]:
+        raise _NotInFront()
     sx, sy = w32.client_to_screen(hwnd, x, y) if x is not None else w32.window_center(hwnd)
     w32.move_cursor(sx, sy, _pace_value(session, "cursor_seconds"))
 
@@ -832,7 +854,7 @@ def cmd_click(form: str, control: str, double: bool = False, select_all: bool = 
     if row is not None and row != "new" and (not isinstance(row, int) or row < 1):
         raise ValueError("row must be a record position >= 1 or 'new'")
     session = _require()
-    guard = _dialog_guard(session, form)
+    guard = _dialog_guard(session, form) or _cursor_guard(session, form)
     if guard:
         return guard
     try:
@@ -971,7 +993,7 @@ def cmd_combo(form: str, control: str, row: Optional[int] = None, text: Optional
     if (row is None) == (text is None):
         raise ValueError("pass exactly one of row (0-based list row) or text")
     session = _require()
-    guard = _dialog_guard(session, form)
+    guard = _dialog_guard(session, form) or _cursor_guard(session, form)
     if guard:
         return guard
     try:
@@ -1157,6 +1179,9 @@ def cmd_dialog(action: str = "read", button=None, text: Optional[str] = None,
     if not boxes:
         return _result(session, form, error="no message box is open (acDialog forms are answered with "
                                             "the form tools: msaccess_ui_pilot_click/keys)")
+    guard = _cursor_guard(session, form)
+    if guard:
+        return guard
     box = boxes[0]
     chosen = choose_button(box["buttons"], button)
     if text is not None:

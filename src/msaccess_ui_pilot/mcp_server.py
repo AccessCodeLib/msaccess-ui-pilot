@@ -54,7 +54,7 @@ TOOLS = [
             "action_pause; default is full speed) and then only speed (factor, 0.5 = half as fast); "
             "show_cursor=true moves "
             "the REAL mouse cursor to each click target (needs the foreground; the user must not use the PC "
-            "meanwhile). Pass them on start or change them later with action='configure'. action='front' brings "
+            "meanwhile; while Access is not in front, clicks send nothing and return an error).Pass them on start or change them later with action='configure'. action='front' brings "
             "the Access window of the session (own or attached) to the foreground and allows the foreground. "
             "Stop the session when done."
         ),

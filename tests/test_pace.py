@@ -88,8 +88,13 @@ def test_pause_and_typing_delay(monkeypatch):
     assert ft._typing_delay(object()) == 0.01  # sessions without settings (test doubles)
 
 
+def _in_front(monkeypatch, is_own: bool) -> None:
+    monkeypatch.setattr(fs.FormTestSession, "foreground", lambda self: {"is_own": is_own})
+
+
 def test_cursor_moves_only_with_show_cursor(monkeypatch):
     moved = []
+    _in_front(monkeypatch, True)
     monkeypatch.setattr(ft.w32, "client_to_screen", lambda hwnd, x, y: (x + 1000, y + 500))
     monkeypatch.setattr(ft.w32, "window_center", lambda hwnd: (77, 88))
     monkeypatch.setattr(ft.w32, "move_cursor", lambda x, y, seconds: moved.append((x, y, seconds)))
@@ -98,6 +103,39 @@ def test_cursor_moves_only_with_show_cursor(monkeypatch):
     ft._cursor_to(_session(show_cursor=True, cursor_seconds=0.8), 1, 10, 20)
     ft._cursor_to(_session(show_cursor=True), 2)
     assert moved == [(1010, 520, 0.8), (77, 88, 0.6)]
+
+
+def test_cursor_does_not_move_while_access_is_not_in_front(monkeypatch):
+    moved = []
+    _in_front(monkeypatch, False)
+    monkeypatch.setattr(ft.w32, "move_cursor", lambda x, y, seconds: moved.append((x, y)))
+    ft._cursor_to(_session(), 1, 10, 20)  # without show_cursor the foreground does not matter
+    with pytest.raises(ft._NotInFront, match="lost the foreground"):
+        ft._cursor_to(_session(show_cursor=True), 1, 10, 20)
+    assert moved == []
+
+
+def test_cursor_guard(monkeypatch):
+    monkeypatch.setattr(ft, "_result", lambda session, form=None, **extra: {"form": form, **extra})
+    _in_front(monkeypatch, False)
+    assert ft._cursor_guard(_session(), "frmA") is None
+    assert ft._cursor_guard(_session(show_cursor=True), "frmA") == {"form": "frmA",
+                                                                   "error": ft.CURSOR_NOT_IN_FRONT}
+    _in_front(monkeypatch, True)
+    assert ft._cursor_guard(_session(show_cursor=True), "frmA") is None
+
+
+def test_click_sends_nothing_while_access_is_not_in_front(monkeypatch):
+    s = _session(show_cursor=True)
+    s.app = object()  # running
+    _in_front(monkeypatch, False)
+    monkeypatch.setattr(ft, "_session", s)
+    monkeypatch.setattr(ft, "_dialog_guard", lambda session, form: None)
+    monkeypatch.setattr(ft, "_result", lambda session, form=None, **extra: extra)
+    monkeypatch.setattr(ft, "_call", lambda *a, **k: pytest.fail("no COM call, no input"))
+    monkeypatch.setattr(ft.w32, "post_click", lambda *a, **k: pytest.fail("no click"))
+    assert ft.cmd_click("frmA", "txtA") == {"error": ft.CURSOR_NOT_IN_FRONT}
+    assert ft.cmd_combo("frmA", "cboA", text="x") == {"error": ft.CURSOR_NOT_IN_FRONT}
 
 
 def test_cursor_duration_grows_slowly_with_the_distance():

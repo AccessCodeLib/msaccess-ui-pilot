@@ -65,7 +65,9 @@ looks the same on every monitor and scaling. A pause of 0 stays 0 at any speed.
 
 `show_cursor: true` moves the **real** mouse cursor smoothly to each click target (control, combo list row, dialog
 button) before the click; the click itself is still a window message at the same point. It needs the foreground
-and is off by default; don't use the PC while it runs. Change the settings during a session with `configure`, e.g.
+and is off by default; don't use the PC while it runs. While the Access window of the session is not in the
+foreground (e.g. Windows refused it), click, combo and dialog answers send nothing and return an error: call
+`front` or bring Access to the front by hand. Change the settings during a session with `configure`, e.g.
 `{"action": "configure", "speed": 0.5}` (the instance and the form state stay); `status` shows the base setting,
 the speed and the effective values. `prepare` steps are never slowed down (preconditions, not shown operation).
 
