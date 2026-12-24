@@ -480,3 +480,58 @@ def test_keys_without_form_are_not_checked(session, posted, monkeypatch):
 ])
 def test_toggle_warning(before, after, warns):
     assert bool(ft.toggle_warning("chkPaid", before, after)) is warns
+
+class _RowHits:
+    """Continuous form, rows of 100 px from y=0; the check box design place is x 200..239, y 30..69 of its row.
+    Every row reports the same rectangle; `real_x` is where the box really is."""
+    DESIGN, COVER = (200, 1030, 40, 40), (0, 1030, 150, 40)
+
+    def __init__(self, real_x):
+        self.real_x, self.probed = real_x, []
+
+    def control_rect(self, ctl):
+        return self.COVER if ctl.Name == "lblCover" else self.DESIGN
+
+    def rect_at(self, x, y):
+        self.probed.append((x, y))
+        if self.real_x is not None and self.real_x <= x < self.real_x + 40 and 30 <= y % 100 < 70:
+            return self.DESIGN
+        return self.COVER
+
+
+def _row_point(monkeypatch, real_x, width=1000, x=220):
+    hits = _RowHits(real_x)
+    ctl = types.SimpleNamespace(Name="chkDone", ControlType=106, Enabled=True, Visible=True, Section=0,
+                                HorizontalAnchor=0, VerticalAnchor=0)
+    cover = types.SimpleNamespace(Name="lblCover", Section=0, HorizontalAnchor=2, VerticalAnchor=0)
+    controls = lambda i: (ctl, cover)[i]  # noqa: E731
+    controls.Count = 2
+    frm = types.SimpleNamespace(Width=400 * 15, Controls=controls)  # 400 px at 96 dpi
+    monkeypatch.setattr(ft, "FormHitTest", lambda hwnd: hits)
+    return hits, lambda: ft._row_point(frm, ctl, 1, (0, 0, width, 500), 96, x, 250, 0.5, 0.5)  # third row
+
+
+@pytest.mark.parametrize("real_x, expected", [(200, 220), (800, 820), (530, 550)])  # design, all, pushed aside
+def test_row_point_finds_the_control_in_its_row(monkeypatch, real_x, expected):
+    hits, find = _row_point(monkeypatch, real_x)
+    x, y, in_view = find()
+    assert abs(x - expected) <= 1 and 230 <= y < 270 and in_view
+    assert all(200 <= py < 300 for _, py in hits.probed), "the search left the row"
+
+
+def test_covered_control_in_a_row_is_an_error(monkeypatch):
+    hits, find = _row_point(monkeypatch, None)
+    with pytest.raises(ft.geo.ControlNotReachable, match="chkDone cannot be clicked.*lblCover"):
+        find()
+    assert all(200 <= py < 300 for _, py in hits.probed)
+
+
+def test_row_point_scrolled_out_or_without_hit_test(monkeypatch):
+    assert _row_point(monkeypatch, 200, x=1200)[1]() == (1200, 250, False)
+    _, find = _row_point(monkeypatch, 200)
+
+    def no_accessible_object(hwnd):
+        raise RuntimeError("no accessible object")
+
+    monkeypatch.setattr(ft, "FormHitTest", no_accessible_object)
+    assert find() == (220, 250, True)

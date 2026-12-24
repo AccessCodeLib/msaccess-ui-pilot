@@ -20,7 +20,10 @@ Rules (found by experiment, Access 365, single/continuous/datasheet forms):
 - Anchored controls: in a window larger than the design, Access moves and
   stretches them, but Left/Top keep the design values.  Several controls that
   stretch in the same direction in one layout share the additional space
-  equally.  ``find_control`` looks for the real place with a hit test.
+  equally.  A control without such an anchor is pushed aside by stretched
+  neighbors in its layout.  ``find_control`` looks for the real place with a
+  hit test.  Rows of a continuous form only grow in width, and a control
+  reports the same rectangle in every row.
 - Datasheet: the current cell is where the shared edit window (``OKttbx``)
   sits; other cells are found from its rectangle and the row pitch.
 """

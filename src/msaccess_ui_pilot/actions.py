@@ -789,17 +789,44 @@ def _real_point(frm: Any, ctl: Any, hwnd: int, section: geo.Rect, dpi: int,
     x, y = int(place[0] + place[2] * x_frac), int(place[1] + place[3] * y_frac)
     if not checked or not in_view:
         return x, y, in_view
+    return *_surface_point(frm, ctl, hit, design, place, extra, x_frac, y_frac), True
+
+
+def _surface_point(frm: Any, ctl: Any, hit: FormHitTest, design: geo.Rect, place: geo.Rect,
+                   extra: tuple[int, int], x_frac: float, y_frac: float) -> tuple[int, int]:
+    """Point where the hit test finds the control; it is expected at `place` and
+    may be moved or stretched by up to `extra`."""
+    x, y = int(place[0] + place[2] * x_frac), int(place[1] + place[3] * y_frac)
     stretched = any(extra) and (x_frac, y_frac) != (0.5, 0.5)  # e.g. the arrow of a stretched combo box
     if hit.rect_at(x, y) == design and not stretched:
-        return x, y, True
+        return x, y
     area = geo.find_control(hit.rect_at, design, extra, _stretching(frm, ctl.Section), place=place)
     if area is None:
         other = _control_at(frm, hit, x, y)
         raise geo.ControlNotReachable(
             f"{ctl.Name} cannot be clicked, nothing was sent: "
-            + (f"{other} lies over it" if other else "it is covered or on another tab page")
+            + (f"{other} lies over it" if other else "it is covered, on another tab page or in a missing row")
             + ". A user could not click it either.")
-    return int(area[0] + area[2] * x_frac), int(area[1] + area[3] * y_frac), True
+    return int(area[0] + area[2] * x_frac), int(area[1] + area[3] * y_frac)
+
+
+def _row_point(frm: Any, ctl: Any, hwnd: int, section: geo.Rect, dpi: int, x: int, y: int,
+               x_frac: float, y_frac: float) -> tuple[int, int, bool]:
+    """Where a detail control of a continuous form really is, in the row of the
+    design point (x, y): (x, y, in view).  The rows keep their height, so the
+    search stays inside the row; the reported rectangle is the same in every row."""
+    if not section[0] <= x < section[0] + section[2]:
+        return x, y, False  # scrolled out horizontally
+    try:
+        hit = FormHitTest(hwnd)
+        design = hit.control_rect(ctl)
+        if ctl.ControlType not in FOCUSABLE or not ctl.Enabled or not ctl.Visible or min(design[2:]) <= 0:
+            return x, y, True
+        extra = max(0, section[2] - geo.twips_to_px(frm.Width, dpi))
+    except Exception:  # noqa: BLE001 - no accessible object
+        return x, y, True
+    place = (round(x - design[2] * x_frac), round(y - design[3] * y_frac), design[2], design[3])
+    return *_surface_point(frm, ctl, hit, design, place, (extra, 0), x_frac, y_frac), True
 
 
 def _click_plan(app: Any, form: str, control: str, row=None,
@@ -826,9 +853,13 @@ def _click_plan(app: Any, form: str, control: str, row=None,
             row=row or current, current_record=current, current_section_top=section_top,
             detail_height=_section_height(frm, 0), x_frac=x_frac, y_frac=y_frac,
             section_left=_section_left(frm))
+        x, y, in_view = _row_point(frm, ctl, hwnd, rect, dpi, x, y, x_frac, y_frac)
         if "." in control:
             # continuous subform: the outer OForm would only bring the focus in
-            return {"clicks": [(hwnd, x, y)], "cached": cached, "enter": True}
+            plan = {"clicks": [(hwnd, x, y)], "cached": cached, "enter": True}
+            if not in_view:
+                plan["warning"] = OUT_OF_VIEW.format(control=control)
+            return plan
     else:
         real = _real_point(frm, ctl, hwnd, rect, dpi, x_frac, y_frac)
         if real:

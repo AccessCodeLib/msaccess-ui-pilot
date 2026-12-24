@@ -48,6 +48,7 @@ AC_LABEL, AC_COMMAND_BUTTON, AC_CHECK_BOX, AC_TEXT_BOX, AC_COMBO_BOX = 100, 104,
 AC_SUBFORM = 112
 AC_DETAIL, AC_HEADER, AC_FOOTER = 0, 1, 2
 AC_CMD_FORM_HDR_FTR = 36
+AC_CMD_TABULAR_LAYOUT = 569
 VIEW_SINGLE, VIEW_CONTINUOUS, VIEW_DATASHEET = 0, 1, 2
 
 CHECKS_CODE = """
@@ -145,6 +146,7 @@ def _build_database(path: Path) -> None:
         app.DoCmd.Rename("frmOrders", AC_FORM, name)
         _build_item_forms(app, db)
         _build_dialog_forms(app, db)
+        _build_row_forms(app)
         _build_anchor_forms(app)
     finally:
         try:
@@ -291,6 +293,53 @@ def _build_anchor_forms(app) -> None:
             frm.Controls("lblCover").HorizontalAnchor = 2  # both: stretches to the right
             frm.Controls("chkRight").HorizontalAnchor = 1  # right
         app.DoCmd.Close(AC_FORM, name, AC_SAVE_YES)
+
+
+def _build_row_forms(app) -> None:
+    """Continuous forms that are wider than their design.  frmRows: combo box and
+    text box stretched in one layout, a check box anchored to the right, one
+    covered by a stretched label.  frmRowsLayout (subform of frmRowsMain): the
+    check box is anchored to the left, but stretched neighbors push it aside."""
+    items = "SELECT * FROM tblItems ORDER BY ID"
+    _new_form(app, items, VIEW_CONTINUOUS, "frmRows", [
+        (AC_TEXT_BOX, "txtName", AC_DETAIL, 300, 60, 1500, "ItemName"),
+        (AC_COMBO_BOX, "cboOrder", AC_DETAIL, 1900, 60, 1500, "OrderID"),
+        (AC_CHECK_BOX, "chkRight", AC_DETAIL, 6000, 420, 300, "Done"),
+        (AC_CHECK_BOX, "chkCovered", AC_DETAIL, 5300, 420, 300, ""),
+        (AC_LABEL, "lblCover", AC_DETAIL, 300, 420, 3000, ""),
+    ], detail_height=780)
+    _new_form(app, items, VIEW_CONTINUOUS, "frmRowsLayout", [
+        (AC_TEXT_BOX, "txtId", AC_DETAIL, 300, 60, 1000, "ID"),
+        (AC_TEXT_BOX, "txtName", AC_DETAIL, 1400, 60, 1500, "ItemName"),
+        (AC_TEXT_BOX, "txtOrder", AC_DETAIL, 3000, 60, 1500, "OrderID"),
+        (AC_CHECK_BOX, "chkLeft", AC_DETAIL, 4600, 60, 300, "Done"),
+    ], detail_height=420)
+    for name, layout, both in (("frmRows", ("txtName", "cboOrder"), ("txtName", "cboOrder", "lblCover")),
+                               ("frmRowsLayout", ("txtId", "txtName", "txtOrder", "chkLeft"),
+                                ("txtName", "txtOrder"))):
+        app.DoCmd.OpenForm(name, 1)
+        frm = app.Forms(name)
+        for ctl in layout:
+            frm.Controls(ctl).InSelection = True
+        app.DoCmd.RunCommand(AC_CMD_TABULAR_LAYOUT)
+        for ctl in both:
+            frm.Controls(ctl).HorizontalAnchor = 2
+        if name == "frmRows":
+            frm.Controls("chkRight").HorizontalAnchor = 1
+            frm.Controls("lblCover").Caption = "Label"
+            frm.Controls("cboOrder").RowSourceType = "Value List"
+            frm.Controls("cboOrder").RowSource = "1;2;3"
+        app.DoCmd.Close(AC_FORM, name, AC_SAVE_YES)
+    _new_form(app, "", VIEW_SINGLE, "frmRowsMain", [
+        (AC_TEXT_BOX, "txtMain", AC_DETAIL, 300, 60, 1500, ""),
+        (AC_SUBFORM, "sfrRows", AC_DETAIL, 300, 500, 6500, ""),
+    ])
+    app.DoCmd.OpenForm("frmRowsMain", 1)
+    sfr = app.Forms("frmRowsMain").Controls("sfrRows")
+    sfr.SourceObject = "Form.frmRowsLayout"
+    sfr.Height = 6000
+    sfr.HorizontalAnchor = 2
+    app.DoCmd.Close(AC_FORM, "frmRowsMain", AC_SAVE_YES)
 
 
 def _is_trusted(path: Path) -> bool:
@@ -799,3 +848,47 @@ def test_click_in_a_scrolled_form(own_session):
         assert clicked["value"]["before"] != clicked["value"]["after"], control
         assert clicked["form_state"]["active_control"] == control
         assert "warnings" not in clicked
+
+
+def _done_ids() -> list:
+    rs = ft._session.app.CurrentDb().OpenRecordset("SELECT ID FROM tblItems WHERE Done ORDER BY ID")
+    ids = []
+    while not rs.EOF:
+        ids.append(rs.Fields("ID").Value)
+        rs.MoveNext()
+    rs.Close()
+    return ids
+
+
+@pytest.mark.parametrize("form, control, subform", [
+    ("frmRows", "chkRight", None),
+    ("frmRowsMain", "sfrRows.chkLeft", "sfrRows"),
+])
+def test_click_in_rows_moved_by_anchoring(own_session, form, control, subform):
+    _ok(ft.cmd_open(form))
+    expected = []
+    for goto, row in ((None, None), (None, 3), (None, 2), (20, 20), (None, 21)):  # also scrolled
+        if goto:
+            _ok(ft.cmd_prepare(form, [{"goto": goto}], subform=subform))
+        clicked = _ok(ft.cmd_click(form, control, row=row))
+        assert "warnings" not in clicked, clicked
+        _ok(ft.cmd_prepare(form, [{"save": True}], subform=subform))
+        expected.append(row or 1)
+        assert _done_ids() == sorted(expected), (row, clicked["clicks"])
+    # the same row again: switched back, no other record changed
+    _ok(ft.cmd_click(form, control, row=21))
+    _ok(ft.cmd_prepare(form, [{"save": True}], subform=subform))
+    assert _done_ids() == sorted(expected[:-1])
+
+
+def test_new_row_covered_control_and_stretched_combo(own_session):
+    _ok(ft.cmd_open("frmRows"))
+    _ok(ft.cmd_combo("frmRows", "cboOrder", row=2))  # the arrow is at the end of the stretched box
+    assert _state("frmRows", controls=["cboOrder"])["controls"]["cboOrder"]["Value"] in (3, "3")
+    for row in (None, 3):
+        with pytest.raises(RuntimeError, match="chkCovered cannot be clicked.*lblCover"):
+            ft.cmd_click("frmRows", "chkCovered", row=row)
+    _ok(ft.cmd_prepare("frmRows", [{"goto": 33}]))
+    _ok(ft.cmd_click("frmRows", "chkRight", row="new"))
+    _ok(ft.cmd_prepare("frmRows", [{"save": True}]))
+    assert _done_ids() == [34]
