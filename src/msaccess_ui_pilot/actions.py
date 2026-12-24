@@ -668,7 +668,7 @@ def _grid_clicks(app: Any, form: str, control: str, frm: Any, row) -> tuple[list
     x, y = geo.grid_cell_point(cal["edit_rect"], cal["pitch"], row, cal["row"])
     if not 0 <= y < cal["height"]:
         raise geo.RowNotVisible(f"row {row} is not visible in the datasheet (calibrate again after scrolling)")
-    return _focus_entry_click(app, form, control, cal["grid"], x, y) + [(cal["grid"], x, y)], False
+    return [(cal["grid"], x, y)], False
 
 
 def _focus_in_subform_path(app: Any, form: str, control: str) -> bool:
@@ -684,17 +684,18 @@ def _focus_in_subform_path(app: Any, form: str, control: str) -> bool:
     return True
 
 
-def _focus_entry_click(app: Any, form: str, control: str, inner: int, x: int, y: int) -> list:
+def _enter_subform(app: Any, form: str, control: str) -> None:
     """Rows of a continuous or datasheet subform: a click on the subform's own
-    window (OFormChild / OGrid) moves the record but not the focus, a click on
-    the outermost OForm brings the focus in but does not move the record.  So
-    first the outer click, if the focus is not inside yet."""
+    window (OFormChild / OGrid) moves the record but not the focus.  So set the
+    focus to the subform control before the click, if it is not inside yet."""
     if "." not in control or _focus_in_subform_path(app, form, control):
-        return []
-    top = geo.outermost_form(_parent_chain(inner))
-    if not top or top == inner:
-        return []
-    return [(top, *w32.map_client_point(inner, top, x, y))]
+        return
+    outer = app.Forms(form)
+    for sub in control.split(".")[:-1]:
+        outer.Controls(sub).SetFocus()
+        outer = outer.Controls(sub).Form
+    if not _focus_in_subform_path(app, form, control):
+        raise RuntimeError(f"the focus did not move into the subform of {control}; nothing was clicked")
 
 
 def _section_left(frm: Any) -> Optional[float]:
@@ -808,7 +809,7 @@ def _click_plan(app: Any, form: str, control: str, row=None,
     frm, ctl = _resolve(app, form, control)
     if frm.CurrentView == CURRENT_VIEW_DATASHEET:
         clicks, cached = _grid_clicks(app, form, control, frm, row)
-        return {"clicks": clicks, "cached": cached}
+        return {"clicks": clicks, "cached": cached, "enter": "." in control}
     hwnd = int(frm.Hwnd)
     dpi = w32.dpi_for_window(hwnd)
     sections = geo.classify_sections(
@@ -827,8 +828,7 @@ def _click_plan(app: Any, form: str, control: str, row=None,
             section_left=_section_left(frm))
         if "." in control:
             # continuous subform: the outer OForm would only bring the focus in
-            return {"clicks": _focus_entry_click(app, form, control, hwnd, x, y) + [(hwnd, x, y)],
-                    "cached": cached}
+            return {"clicks": [(hwnd, x, y)], "cached": cached, "enter": True}
     else:
         real = _real_point(frm, ctl, hwnd, rect, dpi, x_frac, y_frac)
         if real:
@@ -1018,6 +1018,11 @@ def cmd_click(form: str, control: str, double: bool = False, select_all: bool = 
     toggle = _toggle_snapshot(session, form, control) if row is None and not double else None
     done = []
     session.restore_active()
+    if plan.get("enter"):
+        try:
+            _call(session, "enter subform", lambda app: _enter_subform(app, form, control))
+        except _Blocked as exc:
+            return _blocked_result(session, form, exc)
     for index, (target, x, y) in enumerate(clicks):
         last = index == len(clicks) - 1
         _cursor_to(session, target, x, y)

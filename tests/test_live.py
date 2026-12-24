@@ -465,7 +465,7 @@ def test_continuous_datasheet_and_subforms_without_foreground(database, window_s
         # -- subforms: order 2 has 3 items
         _ok(ft.cmd_open("frmOrderItems", where="ID=2", inside_width=9800, inside_height=4400))
         entered = _ok(ft.cmd_click("frmOrderItems", "sfrItems.txtName", row=2))
-        assert len(entered["clicks"]) == 2  # focus in, then the row
+        assert len(entered["clicks"]) == 1
         assert entered["form_state"]["active_control"] == "sfrItems"
         assert _state("frmOrderItems", "sfrItems")["current_record"] == 2
         _ok(ft.cmd_keys([{"chars": "Sub 2"}], form="frmOrderItems"))
@@ -494,7 +494,7 @@ def test_continuous_datasheet_and_subforms_without_foreground(database, window_s
             assert "did not move the focus" in leave["warnings"][0]
             _ok(ft.cmd_prepare("frmOrderItems", [{"focus": "txtCustomer"}]))
         two_step = _ok(ft.cmd_click("frmOrderItems", "sfrItemsDS.txtName", row=3))
-        assert len(two_step["clicks"]) == 2
+        assert len(two_step["clicks"]) == 1
         assert two_step["form_state"]["active_control"] == "sfrItemsDS"
         _ok(ft.cmd_keys([{"chars": "DS 3"}], form="frmOrderItems"))
         _ok(ft.cmd_prepare("frmOrderItems", [{"focus": "txtCustomer"}]))  # leaving saves
@@ -745,6 +745,15 @@ def test_click_and_keys_after_access_lost_the_foreground(database):
         other = None
         ft.cmd_session("stop")
         _quit_caller_instance(app, other_pid)
+
+
+@pytest.mark.parametrize("row", [None, 2])
+def test_first_click_into_a_continuous_subform_acts(own_session, row):
+    _ok(ft.cmd_open("frmOrderItems"))
+    clicked = _ok(ft.cmd_click("frmOrderItems", "sfrItems.chkDone", row=row))
+    assert len(clicked["clicks"]) == 1
+    assert clicked["form_state"]["active_control"] == "sfrItems"
+    assert _state("frmOrderItems", subform="sfrItems", controls=["chkDone"])["controls"]["chkDone"]["Value"] in (True, -1)
 
 
 def test_space_key_acts_once(own_session):

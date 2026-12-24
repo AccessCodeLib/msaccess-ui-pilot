@@ -267,24 +267,39 @@ def test_datasheet_row_outside_view(monkeypatch):
         ft._grid_clicks(None, "frmItemsDS", "txtName", frm, 30)
 
 
-def test_datasheet_subform_first_brings_the_focus_in(monkeypatch):
-    """A grid click alone moves the record but leaves the focus in the main form."""
-    monkeypatch.setattr(ft, "_grid_geometry", {(500, "txtName"): {
-        "grid": 600, "edit_rect": (100, 50, 80, 20), "row": 1, "pitch": 22, "height": 300}})
-    monkeypatch.setattr(ft, "_parent_chain", lambda hwnd: [(600, "OGrid"), (500, "OFormChild"), (400, "OForm")])
-    monkeypatch.setattr(ft.w32, "map_client_point", lambda src, dst, x, y: (x + 10, y + 200))
-    main = types.SimpleNamespace(ActiveControl=types.SimpleNamespace(Name="txtCustomer"))
-    app = types.SimpleNamespace(Forms=lambda name: main)
-    frm = types.SimpleNamespace(Hwnd=500, CurrentRecord=1)
-    clicks, _ = ft._grid_clicks(app, "frmOrders", "sfrItemsDS.txtName", frm, 3)
-    assert clicks == [(400, 150, 304), (600, 140, 104)]
+class _Outer:
+    """Main form with one subform control; SetFocus moves the focus unless refused."""
+    def __init__(self, active, refused=False):
+        self.ActiveControl = types.SimpleNamespace(Name=active)
+        self.focused, self.refused = [], refused
+
+    def Controls(self, name):
+        def set_focus():
+            self.focused.append(name)
+            if not self.refused:
+                self.ActiveControl.Name = name
+
+        return types.SimpleNamespace(SetFocus=set_focus, Form=types.SimpleNamespace())
 
 
-def test_no_focus_click_when_focus_is_inside_the_subform(monkeypatch):
-    main = types.SimpleNamespace(ActiveControl=types.SimpleNamespace(Name="sfrItems"))
-    app = types.SimpleNamespace(Forms=lambda name: main)
-    main.Controls = lambda name: types.SimpleNamespace(Form=types.SimpleNamespace())
-    assert ft._focus_entry_click(app, "frmOrders", "sfrItems.txtName", 600, 10, 10) == []
+@pytest.mark.parametrize("active, control, focused", [
+    ("txtCustomer", "sfrItems.txtName", ["sfrItems"]),
+    ("sfrItems", "sfrItems.txtName", []),  # already inside
+    ("txtCustomer", "txtCustomer", []),
+])
+def test_enter_subform(active, control, focused):
+    main = _Outer(active)
+    ft._enter_subform(types.SimpleNamespace(Forms=lambda name: main), "frmOrders", control)
+    assert main.focused == focused
+
+
+def test_no_click_if_the_subform_does_not_get_the_focus(session, posted, monkeypatch):
+    main = _Outer("txtCustomer", refused=True)
+    monkeypatch.setattr(ft, "_click_plan", lambda *args: {"clicks": [(1, 5, 6)], "cached": False, "enter": True})
+    monkeypatch.setattr(session, "app", types.SimpleNamespace(Forms=lambda name: main))
+    with pytest.raises(RuntimeError, match="did not move into the subform.*nothing was clicked"):
+        ft.cmd_click("frmOrders", "sfrItems.chkDone")
+    assert posted == []
 
 
 @pytest.mark.parametrize("active, ctype, expected", [
