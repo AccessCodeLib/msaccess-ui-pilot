@@ -535,3 +535,14 @@ def test_row_point_scrolled_out_or_without_hit_test(monkeypatch):
 
     monkeypatch.setattr(ft, "FormHitTest", no_accessible_object)
     assert find() == (220, 250, True)
+
+
+# -- sizes beyond 32767 twips --------------------------------------------------------------------
+
+@pytest.mark.parametrize("typed, full, expected", [(6000, None, 6000), (32767, 32767, 32767), (32767, 40000, 40000)])
+def test_twips_beyond_the_integer_limit(typed, full, expected):
+    def properties(name):
+        assert name == "Width" and full is not None, "the typed value is enough below the limit"
+        return types.SimpleNamespace(Value=full)
+
+    assert ft._twips(types.SimpleNamespace(Width=typed, Properties=properties), "Width") == expected

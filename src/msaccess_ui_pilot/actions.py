@@ -527,6 +527,24 @@ def cmd_prepare(form: str, steps: list, subform: Optional[str] = None) -> dict:
 
 # -- geometry glue -------------------------------------------------------------------------------------
 
+MAX_TYPED_TWIPS = 32767  # the typed size properties are Integer
+
+
+def _twips(obj: Any, name: str) -> int:
+    """Left, Top, Width or Height of a form, section or control in twips.  Forms
+    can be larger than 32767 twips since Access 16.0.20430; the typed property
+    then returns 32767 without an error, the Properties collection the full value."""
+    value = getattr(obj, name)
+    if value < MAX_TYPED_TWIPS:
+        return value
+    return int(obj.Properties(name).Value)
+
+
+def _control_place(ctl: Any) -> tuple[int, int, int, int]:
+    """Design position and size of a control in twips (left, top, width, height)."""
+    return _twips(ctl, "Left"), _twips(ctl, "Top"), _twips(ctl, "Width"), _twips(ctl, "Height")
+
+
 def _section_height(frm: Any, index: int) -> int:
     """Form.Section(index).Height -- a parametrized property, which pywin32 late
     binding would call as a method; invoke the property get explicitly."""
@@ -536,7 +554,7 @@ def _section_height(frm: Any, index: int) -> int:
     ole = frm._oleobj_
     dispid = ole.GetIDsOfNames("Section")
     section = ole.Invoke(dispid, 0, pythoncom.DISPATCH_PROPERTYGET, True, index)
-    return win32com.client.Dispatch(section).Height
+    return _twips(win32com.client.Dispatch(section), "Height")
 
 
 def _parent_chain(hwnd: int) -> list[tuple[int, str]]:
@@ -772,15 +790,15 @@ def _real_point(frm: Any, ctl: Any, hwnd: int, section: geo.Rect, dpi: int,
         place, in_view = design, True
         if frm.DefaultView == DEFAULT_VIEW_CONTINUOUS:
             # header/footer: accLocation is shifted by the rows, it only identifies the control
-            left, top = geo.control_point(section, ctl.Left, ctl.Top, 0, 0, dpi)
+            left, top = geo.control_point(section, _twips(ctl, "Left"), _twips(ctl, "Top"), 0, 0, dpi)
             scrolled = _section_left(frm)
             if scrolled is not None:
-                left = geo.twips_to_px(scrolled + ctl.Left, dpi)
+                left = geo.twips_to_px(scrolled + _twips(ctl, "Left"), dpi)
             place = (left, top, design[2], design[3])
         elif checked and design[2] > 0 and design[3] > 0:
             in_view = _scroll_into_view(frm, ctl, hwnd, hit)
             place = design = hit.control_rect(ctl)
-        extra = (max(0, section[2] - geo.twips_to_px(frm.Width, dpi)),
+        extra = (max(0, section[2] - geo.twips_to_px(_twips(frm, "Width"), dpi)),
                  max(0, section[3] - geo.twips_to_px(_section_height(frm, ctl.Section), dpi)))
     except Exception:  # noqa: BLE001 - no accessible object
         return None
@@ -822,7 +840,7 @@ def _row_point(frm: Any, ctl: Any, hwnd: int, section: geo.Rect, dpi: int, x: in
         design = hit.control_rect(ctl)
         if ctl.ControlType not in FOCUSABLE or not ctl.Enabled or not ctl.Visible or min(design[2:]) <= 0:
             return x, y, True
-        extra = max(0, section[2] - geo.twips_to_px(frm.Width, dpi))
+        extra = max(0, section[2] - geo.twips_to_px(_twips(frm, "Width"), dpi))
     except Exception:  # noqa: BLE001 - no accessible object
         return x, y, True
     place = (round(x - design[2] * x_frac), round(y - design[3] * y_frac), design[2], design[3])
@@ -849,7 +867,7 @@ def _click_plan(app: Any, form: str, control: str, row=None,
         if row == "new":
             row = _record_count(frm) + 1
         x, y = geo.continuous_row_point(
-            rect, ctl.Left, ctl.Top, ctl.Width, ctl.Height, dpi,
+            rect, *_control_place(ctl), dpi,
             row=row or current, current_record=current, current_section_top=section_top,
             detail_height=_section_height(frm, 0), x_frac=x_frac, y_frac=y_frac,
             section_left=_section_left(frm))
@@ -865,7 +883,7 @@ def _click_plan(app: Any, form: str, control: str, row=None,
         if real:
             x, y, in_view = real
         else:
-            x, y = geo.control_point(rect, ctl.Left, ctl.Top, ctl.Width, ctl.Height, dpi, x_frac, y_frac)
+            x, y = geo.control_point(rect, *_control_place(ctl), dpi, x_frac, y_frac)
     top = geo.outermost_form(_parent_chain(hwnd)) or hwnd
     if top != hwnd:
         x, y = w32.map_client_point(hwnd, top, x, y)
