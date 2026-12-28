@@ -92,6 +92,89 @@ Private Sub cmdHdr_Click()
 End Sub
 """
 
+MENU_MODULE = """
+Private Declare PtrSafe Function CreatePopupMenu Lib "user32" () As LongPtr
+Private Declare PtrSafe Function DestroyMenu Lib "user32" (ByVal hMenu As LongPtr) As Long
+Private Declare PtrSafe Function AppendMenuW Lib "user32" (ByVal hMenu As LongPtr, ByVal uFlags As Long, _
+    ByVal uIDNewItem As LongPtr, ByVal lpNewItem As LongPtr) As Long
+Private Declare PtrSafe Function TrackPopupMenu Lib "user32" (ByVal hMenu As LongPtr, ByVal uFlags As Long, _
+    ByVal x As Long, ByVal y As Long, ByVal nReserved As Long, ByVal hWnd As LongPtr, ByVal prcRect As LongPtr) As Long
+
+Private m_Log As String
+
+Public Sub MenuLog(ByVal Text As String)
+    m_Log = m_Log & Text & ";"
+End Sub
+
+Public Function ReadMenuLog() As String
+    ReadMenuLog = m_Log
+    m_Log = ""
+End Function
+
+Public Function MenuFilter() As Boolean
+    MenuLog "filter " & Screen.ActiveControl.Parent!ID
+End Function
+
+Public Function MenuAsk() As Boolean
+    MenuLog "answer " & MsgBox("Really?", vbYesNo, "Menu box")
+End Function
+
+Public Function CreateMenus() As Boolean
+    CreateMenu "mnuControl", "&Filter by name"
+    CreateMenu "mnuForm", "&Filter by form"
+    CreateMenu "mnuPopup", "&Filter by name"
+End Function
+
+Private Sub CreateMenu(ByVal MenuName As String, ByVal FirstCaption As String)
+    Dim Bar As Object
+    Set Bar = CommandBars.Add(MenuName, 5, False, True)
+    AddEntry Bar, FirstCaption, "=MenuFilter()"
+    AddEntry(Bar, "Locked", "=MenuFilter()").Enabled = False
+    AddEntry Bar, "Twice", "=MenuFilter()"
+    AddEntry Bar, "Twice", "=MenuFilter()"
+    AddEntry(Bar, "Ask", "=MenuAsk()").State = -1
+    With Bar.Controls.Add(10)
+        .Caption = "More"
+        .Controls.Add(1).Caption = "Inner"
+    End With
+End Sub
+
+Private Function AddEntry(ByVal Bar As Object, ByVal Caption As String, ByVal Action As String) As Object
+    Set AddEntry = Bar.Controls.Add(1)
+    AddEntry.Caption = Caption
+    AddEntry.OnAction = Action
+End Function
+
+Public Sub ShowApiMenu()
+    Dim Menu As LongPtr
+    Dim Inner As LongPtr
+    Dim Chosen As Long
+    Menu = CreatePopupMenu()
+    Inner = CreatePopupMenu()
+    AppendMenuW Menu, 0, 1, StrPtr("&Filter by name")
+    AppendMenuW Menu, 1, 2, StrPtr("Locked")
+    AppendMenuW Menu, &H800, 0, 0
+    AppendMenuW Menu, 0, 3, StrPtr("Twice")
+    AppendMenuW Menu, 0, 4, StrPtr("Twice")
+    AppendMenuW Menu, 8, 5, StrPtr("Ask")
+    AppendMenuW Inner, 0, 6, StrPtr("Inner")
+    AppendMenuW Menu, &H10, Inner, StrPtr("More")
+    Chosen = TrackPopupMenu(Menu, &H100, 300, 300, 0, Application.hWndAccessApp, 0)
+    DestroyMenu Menu
+    If Chosen = 1 Then MenuFilter
+    If Chosen = 5 Then MenuAsk
+End Sub
+"""
+
+MENU_FORM_CODE = """
+Private Sub txtName_MouseUp(Button As Integer, Shift As Integer, X As Single, Y As Single)
+    MenuLog "up " & Button
+    If Button = acRightButton Then
+        {opener}
+    End If
+End Sub
+"""
+
 FORM_CODE = """
 Private Sub txtQty_AfterUpdate()
     Me.txtDouble = Nz(Me.txtQty, 0) * 2
@@ -148,6 +231,7 @@ def _build_database(path: Path) -> None:
         _build_dialog_forms(app, db)
         _build_row_forms(app)
         _build_anchor_forms(app)
+        _build_menu_forms(app)
     finally:
         try:
             app.Quit(2)
@@ -340,6 +424,42 @@ def _build_row_forms(app) -> None:
     sfr.Height = 6000
     sfr.HorizontalAnchor = 2
     app.DoCmd.Close(AC_FORM, "frmRowsMain", AC_SAVE_YES)
+
+
+def _build_menu_forms(app) -> None:
+    """frmMenuBar: ShortcutMenuBar of a control (txtName) and of the form (txtOrder); frmMenuPopup: ShowPopup in
+    MouseUp, built-in menu off; frmMenuApi: TrackPopupMenu in MouseUp.  frmMenuMain has them as subforms."""
+    component = app.VBE.ActiveVBProject.VBComponents.Add(1)
+    component.Name = "modMenus"
+    component.CodeModule.AddFromString(MENU_MODULE)
+    app.DoCmd.Save(5, "modMenus")
+    items = "SELECT * FROM tblItems ORDER BY ID"
+    for name, opener in (("frmMenuBar", ""), ("frmMenuPopup", 'CommandBars("mnuPopup").ShowPopup'),
+                         ("frmMenuApi", "ShowApiMenu")):
+        _new_form(app, items, VIEW_CONTINUOUS, name, [
+            (AC_TEXT_BOX, "txtName", AC_DETAIL, 300, 50, 1800, "ItemName"),
+            (AC_TEXT_BOX, "txtOrder", AC_DETAIL, 2300, 50, 1200, "OrderID"),
+        ], code=MENU_FORM_CODE.format(opener=opener), detail_height=400)
+        app.DoCmd.OpenForm(name, 1)
+        frm = app.Forms(name)
+        frm.Controls("txtName").OnMouseUp = "[Event Procedure]"
+        if opener:
+            frm.ShortcutMenu = False
+        else:
+            frm.ShortcutMenuBar = "mnuForm"
+            frm.Controls("txtName").ShortcutMenuBar = "mnuControl"
+        app.DoCmd.Close(AC_FORM, name, AC_SAVE_YES)
+    subforms = ("frmMenuBar", "frmMenuPopup", "frmMenuApi")
+    _new_form(app, "", VIEW_SINGLE, "frmMenuMain", [
+        (AC_TEXT_BOX, "txtMain", AC_DETAIL, 300, 50, 1500, ""),
+        *[(AC_SUBFORM, f"sfr{name[3:]}", AC_DETAIL, 300 + i * 4300, 500, 4200, "") for i, name in enumerate(subforms)],
+    ])
+    app.DoCmd.OpenForm("frmMenuMain", 1)
+    for name in subforms:
+        sfr = app.Forms("frmMenuMain").Controls(f"sfr{name[3:]}")
+        sfr.SourceObject = f"Form.{name}"
+        sfr.Height = 2500
+    app.DoCmd.Close(AC_FORM, "frmMenuMain", AC_SAVE_YES)
 
 
 def _is_trusted(path: Path) -> bool:
@@ -892,3 +1012,119 @@ def test_new_row_covered_control_and_stretched_combo(own_session):
     _ok(ft.cmd_click("frmRows", "chkRight", row="new"))
     _ok(ft.cmd_prepare("frmRows", [{"save": True}]))
     assert _done_ids() == [34]
+
+
+# -- context menus ------------------------------------------------------------------------------------
+
+MENU_ENTRIES = [
+    {"text": "Filter by name", "enabled": True},
+    {"text": "Locked", "enabled": False},
+    {"text": "Twice", "enabled": True},
+    {"text": "Twice", "enabled": True},
+    {"text": "Ask", "enabled": True, "checked": True},
+    {"text": "More", "enabled": True, "submenu": True},
+]
+
+
+def _menu_log() -> str:
+    result = ft._session.call_with_timeout("menu log", lambda app: app.Eval("ReadMenuLog()"), 3.0)
+    assert result["status"] == "ok", result
+    return result["value"] or ""
+
+
+@pytest.fixture
+def menu_session(database, request):
+    started = _ok(ft.cmd_session("start", open_path=str(database), window_state=getattr(request, "param", "hidden")))
+    try:
+        assert ft._session.call_with_timeout("menus", lambda app: app.Eval("CreateMenus()"), 5.0)["status"] == "ok"
+        yield started
+    finally:
+        ft.cmd_session("stop")
+
+
+def _open_context_menu(form, control, row=None) -> dict:
+    result = _ok(ft.cmd_click(form, control, row=row, button="right"))
+    assert result["menu"]["open"] is True, result
+    return result
+
+
+@pytest.mark.parametrize("menu_session", ["hidden", "behind"], indirect=True)
+@pytest.mark.parametrize("name", ["MenuBar", "MenuPopup", "MenuApi"])
+def test_context_menu(menu_session, name):
+    form = f"frm{name}"
+    _ok(ft.cmd_open(form))
+    assert _open_context_menu(form, "txtName")["menu"]["entries"] == MENU_ENTRIES
+    assert _menu_log() == "up 2;"  # MouseUp fires once
+
+    # an open menu is reported, not worked around
+    for blocked in (ft.cmd_click(form, "txtOrder"), ft.cmd_keys([{"key": "tab"}], form=form)):
+        assert "context menu" in blocked["error"] and blocked["menu"]["open"]
+    assert ft.cmd_state(form)["menu"]["entries"] == MENU_ENTRIES
+
+    for text, message in (("Nothing", "no entry"), ("Locked", "disabled"), ("Twice", "2 entries"),
+                          ("More", "submenu")):
+        with pytest.raises(ValueError, match=message):
+            ft.cmd_menu("choose", text=text)
+    assert _ok(ft.cmd_menu("read"))["menu"]["entries"] == MENU_ENTRIES
+    assert _menu_log() == ""
+
+    chosen = _ok(ft.cmd_menu("choose", text="&Filter by name", form=form))
+    assert chosen["chosen"]["text"] == "Filter by name" and "menu" not in chosen
+    assert _menu_log() == "filter 1;"
+
+    # close without choosing
+    _open_context_menu(form, "txtName")
+    assert "menu" not in _ok(ft.cmd_menu("close", form=form))
+    assert _menu_log() == "up 2;"
+    assert ft.cmd_menu("read")["menu"] == {"open": False}
+    assert "no context menu" in ft.cmd_menu("choose", text="Ask")["error"]
+
+    # an entry that opens a message box
+    _open_context_menu(form, "txtName")
+    asked = ft.cmd_menu("choose", text="Ask")
+    assert asked["dialog"]["dialogs"][0]["title"] == "Menu box"
+    assert ft.cmd_dialog("answer", "yes")["dialog_closed"]
+    assert _menu_log() == "up 2;answer 6;"
+
+    # rows of a continuous subform
+    _ok(ft.cmd_open(form, action="close"))
+    _ok(ft.cmd_open("frmMenuMain", inside_width=14000, inside_height=4000))
+    for row in (3, 2):
+        _open_context_menu("frmMenuMain", f"sfr{name}.txtName", row=row)
+        _ok(ft.cmd_menu("choose", text="filter by name", form="frmMenuMain"))
+        assert _menu_log() == f"up 2;filter {row};"
+
+    # input works as before
+    _ok(ft.cmd_click("frmMenuMain", "txtMain"))
+    _ok(ft.cmd_keys([{"chars": "x"}, {"key": "tab"}], form="frmMenuMain"))
+
+
+def test_context_menu_of_the_form_and_no_menu(menu_session):
+    _ok(ft.cmd_open("frmMenuBar"))
+    entries = _open_context_menu("frmMenuBar", "txtOrder", row=2)["menu"]["entries"]
+    assert entries[0]["text"] == "Filter by form"
+    _ok(ft.cmd_menu("choose", text="Filter by form"))
+    assert _menu_log() == "filter 2;"
+    _ok(ft.cmd_open("frmMenuPopup"))
+    assert _ok(ft.cmd_click("frmMenuPopup", "txtOrder", button="right"))["menu"] == {"open": False}
+
+
+@pytest.mark.parametrize("form", ["frmMenuBar", "frmMenuPopup", "frmMenuApi"])
+def test_stop_with_an_open_context_menu(menu_session, form):
+    _ok(ft.cmd_open(form))
+    _open_context_menu(form, "txtName")
+    stopped = ft.cmd_session("stop")
+    assert stopped["quit"] == "ok"  # not blocked by the menu; Access may still end slowly, with or without a menu
+    assert menu_session["pid"] not in _list_msaccess_pids()
+
+
+def test_built_in_context_menu(menu_session):
+    _ok(ft.cmd_open("frmOrders"))
+    entries = _open_context_menu("frmOrders", "txtCustomer")["menu"]["entries"]
+    assert len(entries) > 3 and all(entry["text"] for entry in entries), entries
+    _ok(ft.cmd_menu("close"))
+    _ok(ft.cmd_open("frmItemsDS", view="datasheet"))
+    _ok(ft.cmd_prepare("frmItemsDS", [{"calibrate": "txtName"}]))
+    clicked = _open_context_menu("frmItemsDS", "txtName", row=3)
+    assert clicked["form_state"]["current_record"] == 3
+    _ok(ft.cmd_menu("close"))

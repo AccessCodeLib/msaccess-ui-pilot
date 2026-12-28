@@ -86,6 +86,12 @@ def test_post_double_click_adds_dblclk(posted):
                                       w32.WM_LBUTTONDBLCLK, w32.WM_LBUTTONUP]
 
 
+def test_right_click_without_button_up(posted):
+    w32.post_right_click(9, 10, 20)  # Access fires MouseUp on the button-down already
+    lp = w32.pack_point(10, 20)
+    assert [m[1:] for m in posted] == [(w32.WM_MOUSEMOVE, 0, lp), (w32.WM_RBUTTONDOWN, w32.MK_RBUTTON, lp)]
+
+
 def test_dialog_answers(posted):
     w32.click_dialog_button(31)
     w32.post_dialog_command(30, 7)
@@ -138,7 +144,7 @@ def _without_function(source: str, name: str) -> str:
 
 
 @pytest.mark.parametrize("module", ["win32.py", "session.py", "geometry.py", "actions.py", "cli.py",
-                                    "mcp_server.py"])
+                                    "mcp_server.py", "menu.py"])
 def test_no_global_input_or_foreground_calls(module):
     """Never desktop-wide input; the foreground only in activate_window (window state 'front'),
     the real cursor only in move_cursor (show_cursor)."""

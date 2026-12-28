@@ -25,6 +25,13 @@ Tested with Microsoft 365 Access x64 and Python 3.12.
   Built-in Access messages (required field, validation rule, delete confirmation) do not appear in an
   own instance (`open_path`); records that were not saved are reported as warnings instead.
 
+- **Context menus** open with `click` and `button: "right"`; `menu` reads the entries, chooses one by its text or
+  closes the menu. Works for `ShortcutMenuBar`, `ShowPopup` and Windows API menus (`TrackPopupMenu`); entries of
+  submenus cannot be chosen. The entry is marked with the Down key and run with Enter, as window messages to the menu.
+  While a menu is open, the other commands send no input and report it.
+  **A context menu is visible on the screen even if Access is hidden**, above all other windows; `ShowPopup` without
+  coordinates opens it at the real mouse pointer. Don't click while a menu is open: you could hit an entry.
+
 Controls are addressed by name (`txtQty`, subform controls as `sfrItems.txtQty`); the tool computes the position
 (twips, DPI, sections, continuous form rows, datasheet cells).
 
@@ -100,7 +107,7 @@ on the PATH.
 Without installing:
 `"command": "uvx", "args": ["--from", "git+https://github.com/AccessCodeLib/msaccess-ui-pilot", "msaccess-ui-pilot", "mcp"]`.
 
-Tools: `msaccess_ui_pilot_session`, `_open`, `_prepare`, `_click`, `_keys`, `_combo`, `_state`, `_dialog`.
+Tools: `msaccess_ui_pilot_session`, `_open`, `_prepare`, `_click`, `_keys`, `_combo`, `_state`, `_dialog`, `_menu`.
 The tool descriptions explain the arguments.
 
 ## Command line
@@ -117,7 +124,7 @@ stdout (UTF-8). Logging goes to stderr.
 
 Responses: `{"id": 1, "ok": true, "result": {...}}`, or `{"id": 1, "ok": false, "error": "...", "result": {...}}`
 (`result` only when the command ran and reported a problem, e.g. an open dialog).
-Commands: `session`, `open`, `prepare`, `click`, `keys`, `combo`, `state`, `dialog` with the arguments of the
+Commands: `session`, `open`, `prepare`, `click`, `keys`, `combo`, `state`, `dialog`, `menu` with the arguments of the
 MCP tools, and `quit`. The session lives as long as the process; at the end of stdin it is stopped
 (an attached instance is only let go).
 
@@ -162,7 +169,7 @@ set MSACCESS_UI_PILOT_LIVE_DIR=<trusted folder>
 ```
 
 `test_front_window_state` brings Access to the foreground for a moment; `test_screen_recording_pace_and_cursor`
-also moves the real mouse cursor. Don't use the PC while the live tests run.
+also moves the real mouse cursor. The context menu tests show menus on the screen. Don't use the PC while the live tests run.
 
 ## License
 

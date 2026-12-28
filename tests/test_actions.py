@@ -21,7 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from msaccess_ui_pilot import actions as ft  # noqa: E402
 
 FORM_TOOLS = {"msaccess_ui_pilot_session", "msaccess_ui_pilot_open", "msaccess_ui_pilot_prepare", "msaccess_ui_pilot_click",
-              "msaccess_ui_pilot_keys", "msaccess_ui_pilot_combo", "msaccess_ui_pilot_state", "msaccess_ui_pilot_dialog"}
+              "msaccess_ui_pilot_keys", "msaccess_ui_pilot_combo", "msaccess_ui_pilot_state", "msaccess_ui_pilot_dialog",
+              "msaccess_ui_pilot_menu"}
 
 
 class _Form:

@@ -147,14 +147,19 @@ TOOLS = [
             "A click that does not move the focus is reported in warnings (seen when leaving a datasheet "
             f"subform): then move the focus with {PREFIX}prepare focus. "
             "Afterwards the text of a text box/combo is selected (select_all) so typing replaces it in "
-            "every window state."
+            "every window state. button='right' opens the context menu, if there is one: the result has 'menu' "
+            "with its entries (text, enabled, checked, submenu) or {\"open\": false}; choose an entry or close it "
+            f"with {PREFIX}menu, until then other tools send no input. The menu is visible on the user's screen even "
+            "if Access is hidden (ShowPopup without coordinates: at the real mouse pointer); the user should not "
+            "click meanwhile."
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "form": {"type": "string"},
                 "control": {"type": "string"},
-                "double": {"type": "boolean", "default": False},
+                "button": {"type": "string", "enum": ["left", "right"], "default": "left"},
+                "double": {"type": "boolean", "default": False, "description": "Left button only"},
                 "select_all": {"type": "boolean", "default": True},
                 "row": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "string", "enum": ["new"]}],
                         "description": "Continuous form/datasheet: record position of the row, or 'new'"},
@@ -238,6 +243,24 @@ TOOLS = [
                 "button": {"anyOf": [{"type": "string"}, {"type": "integer"}]},
                 "text": {"type": "string", "description": "InputBox: text to enter before pressing button"},
                 "wait": {"type": "number", "description": "read: seconds to wait for a dialog", "default": 0},
+                "form": {"type": "string", "description": "Form whose state to add to the result"},
+            },
+        },
+    ),
+    types.Tool(
+        name=PREFIX + "menu",
+        description=(
+            f"Use the context menu that {PREFIX}click with button='right' opened (ShortcutMenuBar, ShowPopup, "
+            "Windows API menus). action='read' lists the entries, 'choose' runs the entry with this text, 'close' "
+            "closes the menu without choosing. choose marks the entry with the Down key and presses Enter, as "
+            "window messages; a missing, ambiguous or disabled entry or a submenu is an error, nothing is sent and "
+            "the menu stays open. A message box opened by the entry is reported in 'dialog'."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["read", "choose", "close"], "default": "read"},
+                "text": {"type": "string", "description": "choose: text of the entry (case and '&' do not matter)"},
                 "form": {"type": "string", "description": "Form whose state to add to the result"},
             },
         },

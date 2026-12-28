@@ -25,6 +25,7 @@ import time
 from typing import Any, Callable, Optional
 
 from . import geometry as geo
+from . import menu as mnu
 from . import win32 as w32
 from .hittest import FormHitTest
 from .session import FormTestSession, log
@@ -49,6 +50,8 @@ TEXT_CONTROLS = (AC_TEXT_BOX, AC_COMBO_BOX)
 DEFAULT_PROPERTIES = ("Value", "Enabled", "Locked", "Visible")
 CALL_TIMEOUT = 5.0
 SETTLE = 0.15  # seconds to let Access pick up posted messages before looking for a dialog
+
+MENU_WAIT = 1.5  # seconds for a context menu to appear after a right click
 
 DELETE_WARNING = ("Delete was sent. In an automation instance Access deletes records WITHOUT asking "
                   "for confirmation (no 'Delete record?' prompt).")
@@ -125,12 +128,18 @@ def _blocking(modal: dict) -> bool:
     return bool(boxes) or not popups
 
 
+def _open_menu(session: FormTestSession) -> Optional[mnu.OpenMenu]:
+    find = getattr(session, "open_menu", None)
+    return find() if find else None  # test doubles without menus
+
+
 def _is_blocked(session: FormTestSession) -> bool:
-    return _blocking(session.modal_state())
+    """A message box or a context menu is open: no further input or COM calls."""
+    return _blocking(session.modal_state()) or _open_menu(session) is not None
 
 
 def _settle_and_sync(session: FormTestSession) -> bool:
-    """Wait for posted input to be processed.  False if a message box is open."""
+    """Wait for posted input to be processed.  False if a message box or a menu is open."""
     time.sleep(SETTLE)
     if _is_blocked(session):
         return False
@@ -191,6 +200,10 @@ def _result(session: FormTestSession, form: Optional[str] = None, **extra) -> di
         result["access_in_foreground"] = bool(fg["is_own"])
     if modal["open"] and _blocking(modal):
         result["hint"] = "answer the message box with msaccess_ui_pilot_dialog"
+    menu = _open_menu(session)
+    if menu:
+        result["menu"] = menu.info()
+        result.setdefault("hint", "a context menu is open: choose an entry or close it with msaccess_ui_pilot_menu")
     if form:
         state = session.call_with_timeout("form_state", lambda app: _form_state(app, form), 3.0)
         result["form_state"] = state.get("value") if state["status"] == "ok" else {
@@ -266,6 +279,10 @@ DIALOG_OPEN_ERROR = ("a message box of the test instance is open; no input is se
                      "Read it in 'dialog' and answer it with msaccess_ui_pilot_dialog.")
 
 
+MENU_OPEN_ERROR = ("a context menu of the test instance is open; no input is sent until an entry is chosen or the menu "
+                   "is closed. Read it in 'menu' and use msaccess_ui_pilot_menu.")
+
+
 def _popup_forms(app: Any, popup_hwnds: list) -> list:
     """Names of the open forms whose window is one of the acDialog popups."""
     names = []
@@ -277,14 +294,16 @@ def _popup_forms(app: Any, popup_hwnds: list) -> list:
 
 
 def _dialog_guard(session: FormTestSession, form: Optional[str]) -> Optional[dict]:
-    """A result instead of input when a message box is open (input would go to
-    the wrong window and COM calls that fire events would block).  While an
-    acDialog form is open, only that form takes input."""
+    """A result instead of input when a message box or a context menu is open
+    (input would go to the wrong window and COM calls that fire events would
+    block).  While an acDialog form is open, only that form takes input."""
     modal = session.modal_state()
-    if not modal["open"]:
-        return None
     if _blocking(modal):
         return _result(session, form, error=DIALOG_OPEN_ERROR)
+    if _open_menu(session):
+        return _result(session, form, error=MENU_OPEN_ERROR)
+    if not modal["open"]:
+        return None
     hwnds = [d["hwnd"] for d in modal["dialogs"] if d.get("class") == "OFormPopup"]
     state = session.call_with_timeout("popup forms", lambda app: _popup_forms(app, hwnds), 3.0)
     popups = state.get("value") or []
@@ -1047,10 +1066,38 @@ def _click_leaving(form: str, control: str, row) -> Callable[[str, tuple], bool]
 
 # -- msaccess_ui_pilot_click ----------------------------------------------------------------------------------
 
+BUTTONS = ("left", "right")
+
+
+def _wait_for_menu(session: FormTestSession) -> tuple[Optional[mnu.OpenMenu], Optional[str]]:
+    """(menu or None, warning) after a right click."""
+    end = time.monotonic() + MENU_WAIT
+    while time.monotonic() < end and not _is_blocked(session):
+        time.sleep(0.05)
+    if not _is_blocked(session):
+        try:  # served when the event procedures of the click have ended
+            _call(session, "sync", lambda app: app.Eval("1"), timeout=3.0)
+        except _Blocked:
+            if not _is_blocked(session):
+                return None, ("Access is still busy with the right click; a menu may open later: "
+                              "read it with msaccess_ui_pilot_menu")
+    menu = _open_menu(session)
+    if menu:
+        time.sleep(SETTLE)  # its entries may still be filled in
+        menu = _open_menu(session)
+    return menu, None
+
+
 def cmd_click(form: str, control: str, double: bool = False, select_all: bool = True,
-                  row=None) -> dict:
+                  row=None, button: str = "left") -> dict:
     """Click a control like a user.  row: continuous form or datasheet record
-    position (or 'new'); default the current record."""
+    position (or 'new'); default the current record.  button 'right': the result
+    has 'menu' with the entries of the context menu, or {'open': False}."""
+    if button not in BUTTONS:
+        raise ValueError(f"button must be one of {BUTTONS}, got {button!r}")
+    right = button == "right"
+    if right and double:
+        raise ValueError("double works only with the left button")
     if row is not None and row != "new" and (not isinstance(row, int) or row < 1):
         raise ValueError("row must be a record position >= 1 or 'new'")
     session = _require()
@@ -1064,7 +1111,7 @@ def cmd_click(form: str, control: str, double: bool = False, select_all: bool = 
     clicks = plan["clicks"]
     before = _snapshot(session, form)
     # another row is another record: its value is not the one read here
-    toggle = _toggle_snapshot(session, form, control) if row is None and not double else None
+    toggle = _toggle_snapshot(session, form, control) if row is None and not double and not right else None
     done = []
     session.restore_active()
     if plan.get("enter"):
@@ -1075,15 +1122,24 @@ def cmd_click(form: str, control: str, double: bool = False, select_all: bool = 
     for index, (target, x, y) in enumerate(clicks):
         last = index == len(clicks) - 1
         _cursor_to(session, target, x, y)
-        w32.post_click(target, x, y, double=double and last)
+        if right:
+            w32.post_right_click(target, x, y)
+        else:
+            w32.post_click(target, x, y, double=double and last)
         done.append({"window_class": w32.class_name(target), "point": [x, y]})
-        if not _settle_and_sync(session):
+        if right or not _settle_and_sync(session):
             break
     extra = {"clicked": control, "clicks": done}
+    if right:
+        extra["button"] = button
+        menu, busy = _wait_for_menu(session)
+        extra["menu"] = menu.info() if menu else {"open": False}
     if plan["cached"]:
         extra["row_geometry"] = "cached (focus was in the header/footer)"
     if plan.get("warning"):
         extra["warnings"] = [plan["warning"]]
+    if right and busy:
+        extra.setdefault("warnings", []).append(busy)
     if not _is_blocked(session):
         try:
             missed = _call(session, "focus check", lambda app: _focus_missed(app, form, control), timeout=3.0)
@@ -1102,7 +1158,7 @@ def cmd_click(form: str, control: str, double: bool = False, select_all: bool = 
             unsaved = unsaved_warnings(before, after, _click_leaving(form, control, row))
             if unsaved:
                 extra.setdefault("warnings", []).extend(unsaved)
-    if not _is_blocked(session) and select_all:
+    if select_all and not right and not _is_blocked(session):
         try:
             selected = _call(session, "select all", _select_all, timeout=3.0)
             if selected:
@@ -1429,6 +1485,49 @@ def cmd_dialog(action: str = "read", button=None, text: Optional[str] = None,
     return _result(session, form, **extra)
 
 
+# -- msaccess_ui_pilot_menu -------------------------------------------------------------------------------------
+
+def cmd_menu(action: str = "read", text: Optional[str] = None, form: Optional[str] = None) -> dict:
+    """Read, use or close the open context menu (opened with cmd_click, button='right').
+
+    read: its entries.  choose: the entry with this text, with Down and Enter as
+    window messages to the menu; Enter is sent only when the entry is marked.
+    close: Escape."""
+    if action not in ("read", "choose", "close"):
+        raise ValueError(f"action must be read, choose or close, got {action!r}")
+    if (action == "choose") != bool(text):
+        raise ValueError("choose needs text (the entry); read and close take none")
+    session = _require()
+    if _blocking(session.modal_state()):
+        return _result(session, form, error=DIALOG_OPEN_ERROR)
+    menu = _open_menu(session)
+    if menu is None:
+        extra = {"menu": {"open": False}}
+        if action == "choose":
+            extra["error"] = "no context menu is open: open it with msaccess_ui_pilot_click and button='right'"
+        return _result(session, form, **extra)
+    if action == "read":
+        return _result(session, form)
+    if action == "close":
+        if not mnu.close_menu(session.pid):
+            return _result(session, form, error="the menu did not close")
+        _settle_and_sync(session)
+        return _result(session, form, menu_closed=True)
+    index = mnu.choose_entry(menu.entries, text)
+    if not mnu.mark_entry(session.pid, menu, index):
+        return _result(session, form, error=f"the menu entry {menu.entries[index]['text']!r} could not be marked "
+                                            "(the menu closed or changed, or the mouse pointer is on it); "
+                                            "nothing was chosen")
+    w32.post_key_down(menu.target, "enter")
+    if not mnu.wait_closed(menu, 3.0):
+        return _result(session, form, error="the menu is still open after Enter; the entry was probably not run")
+    if _settle_and_sync(session):
+        _remember_detail_geometry(session, form)
+    _pause(session)
+    return _result(session, form, chosen={"text": menu.entries[index]["text"], "by": "keyboard (Down, Enter)"},
+                   menu_closed=True)
+
+
 # -- command table (MCP tools and command line) ---------------------------------------------------------
 
 COMMANDS: dict[str, Callable[..., dict]] = {
@@ -1440,4 +1539,5 @@ COMMANDS: dict[str, Callable[..., dict]] = {
     "combo": cmd_combo,
     "state": cmd_state,
     "dialog": cmd_dialog,
+    "menu": cmd_menu,
 }

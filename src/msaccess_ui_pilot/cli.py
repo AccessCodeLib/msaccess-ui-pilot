@@ -10,8 +10,8 @@ Command line: ``msaccess-ui-pilot <mcp|serve|run>``.
 - ``run``    a JSON file with a list of ``{"cmd": ..., "args": {...}}`` in one
              process; prints one response line per step, then stops the session.
 
-Commands: session, open, prepare, click, keys, combo, state, dialog (see
-``actions.COMMANDS``; the arguments are those of the MCP tools).  The session
+Commands: session, open, prepare, click, keys, combo, state, dialog, menu
+(see ``actions.COMMANDS``; the arguments are those of the MCP tools).  The session
 lives as long as the process: Access belongs to it.
 
 Logging goes to stderr; stdout carries only the protocol.

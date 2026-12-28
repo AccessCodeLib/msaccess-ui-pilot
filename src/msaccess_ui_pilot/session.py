@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import menu as mnu
 from . import win32 as w32
 
 log = logging.getLogger("msaccess_ui_pilot")
@@ -399,6 +400,8 @@ class FormTestSession:
         Attached instance: only let go of it."""
         if self.attached:
             report = {"pid": self.pid, "detached": True}
+            if self.open_menu() is not None:
+                report["warning"] = "a context menu of the instance is still open"
             self.app = None
             self.attached = False
             self.pid = self.main_hwnd = self.thread_id = 0
@@ -406,6 +409,10 @@ class FormTestSession:
             return report
         report = {"pid": self.pid, "quit": None, "killed": False}
         wait_for_exit = True
+        if self.app is not None and self.pid and not mnu.close_menu(self.pid):
+            report["quit"] = "skipped: context menu open"
+            self.app = None
+            wait_for_exit = False
         if self.app is not None and self.pid and self.modal_state()["open"]:
             # Quit would block behind the modal dialog: terminate the own PID.
             report["quit"] = "skipped: modal dialog open"
@@ -446,6 +453,10 @@ class FormTestSession:
                    for w in windows]
         main_enabled = w32.is_enabled(self.main_hwnd)
         return {"open": bool(dialogs) or not main_enabled, "main_enabled": main_enabled, "dialogs": dialogs}
+
+    def open_menu(self) -> Optional[mnu.OpenMenu]:
+        """The open context menu of the instance, or None.  No call into the object model."""
+        return mnu.find_menu(self.pid)
 
     def wait_for_modal(self, timeout: float, known: frozenset = frozenset()) -> Optional[dict]:
         """First modal window of the own PID that is not in `known` (hwnds), or None."""

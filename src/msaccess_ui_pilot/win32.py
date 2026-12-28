@@ -47,9 +47,11 @@ WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
+WM_RBUTTONDOWN = 0x0204
 BM_CLICK = 0x00F5
 SB_PAGE_BACK, SB_PAGE_FORWARD = 2, 3  # SB_PAGELEFT/SB_PAGEUP, SB_PAGERIGHT/SB_PAGEDOWN
 MK_LBUTTON = 0x0001
+MK_RBUTTON = 0x0002
 SMTO_ABORTIFHUNG = 0x0002
 GW_OWNER = 4
 GWL_EXSTYLE = -20
@@ -650,6 +652,12 @@ def post_key(hwnd: int, key, delay: float = 0.01) -> None:
     time.sleep(delay)
 
 
+def post_key_down(hwnd: int, key) -> None:
+    """Key-down only, for menus: the menu window can be gone before a key-up."""
+    vk = resolve_key(key)
+    post(hwnd, WM_KEYDOWN, vk, key_lparam(vk, False))
+
+
 def post_app_active(main_hwnd: int) -> None:
     """Tell one Access instance that it is the active application.  Nothing is
     activated: foreground and focus of other processes stay as they are."""
@@ -679,6 +687,16 @@ def post_click(hwnd: int, x: int, y: int, double: bool = False) -> None:
             if index and not is_window(hwnd):
                 return  # the click already closed the window (e.g. OK of a dialog form)
             raise
+
+
+def post_right_click(hwnd: int, x: int, y: int) -> None:
+    """Right click at client coordinates, same windows as post_click.  Without
+    WM_RBUTTONUP: Access fires MouseDown and MouseUp on the posted button-down
+    already, a button-up would fire MouseUp a second time (found by experiment)."""
+    lparam = pack_point(x, y)
+    post(hwnd, WM_MOUSEMOVE, 0, lparam)
+    time.sleep(0.05)
+    post(hwnd, WM_RBUTTONDOWN, MK_RBUTTON, lparam)
 
 
 # -- dialogs ----------------------------------------------------------------------------------
