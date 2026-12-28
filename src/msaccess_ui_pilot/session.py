@@ -278,6 +278,7 @@ class FormTestSession:
         self.thread_id = 0
         self.source_path: Optional[str] = None
         self.warnings: list[str] = []
+        self.click_suppressed = False  # by a double click while Access is hidden, see actions.CLICK_SUPPRESSED
 
     # -- settings ----------------------------------------------------------------------------
 

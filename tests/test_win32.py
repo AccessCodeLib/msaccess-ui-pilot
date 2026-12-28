@@ -73,17 +73,15 @@ def test_post_key_space_is_one_char(posted):
     assert posted == [(7, w32.WM_CHAR, ord(" "), 1)]
 
 
-def test_post_click_sequence(posted):
-    w32.post_click(9, 10, 20)
+def test_left_down_without_button_up(posted):
+    w32.post_left_down(9, 10, 20)  # Access completes the click on the button-down already
     lp = w32.pack_point(10, 20)
-    assert [m[1:] for m in posted] == [(w32.WM_MOUSEMOVE, 0, lp), (w32.WM_LBUTTONDOWN, w32.MK_LBUTTON, lp),
-                                       (w32.WM_LBUTTONUP, 0, lp)]
+    assert [m[1:] for m in posted] == [(w32.WM_MOUSEMOVE, 0, lp), (w32.WM_LBUTTONDOWN, w32.MK_LBUTTON, lp)]
 
 
-def test_post_double_click_adds_dblclk(posted):
-    w32.post_click(9, 10, 20, double=True)
-    assert [m[1] for m in posted] == [w32.WM_MOUSEMOVE, w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP,
-                                      w32.WM_LBUTTONDBLCLK, w32.WM_LBUTTONUP]
+def test_second_press_of_a_double_click(posted):
+    w32.post_left_down(9, 10, 20, double=True)
+    assert [m[1:] for m in posted] == [(w32.WM_LBUTTONDBLCLK, w32.MK_LBUTTON, w32.pack_point(10, 20))]
 
 
 def test_right_click_without_button_up(posted):

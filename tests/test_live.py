@@ -180,6 +180,33 @@ Private Sub txtName_MouseUp(Button As Integer, Shift As Integer, X As Single, Y 
 End Sub
 """
 
+EVENT_MODULE = """
+Private m_Log As String
+
+Public Sub LogEvent(ByVal Text As String)
+    m_Log = m_Log & Text & ";"
+End Sub
+
+Public Function ReadEventLog() As String
+    ReadEventLog = m_Log
+    m_Log = ""
+End Function
+"""
+
+EVENT_CODE = """
+Private Sub {ctl}_MouseUp(Button As Integer, Shift As Integer, X As Single, Y As Single)
+    LogEvent "up"
+End Sub
+
+Private Sub {ctl}_Click()
+    LogEvent "click"
+End Sub
+
+Private Sub {ctl}_DblClick(Cancel As Integer)
+    LogEvent "double"
+End Sub
+"""
+
 FORM_CODE = """
 Private Sub txtQty_AfterUpdate()
     Me.txtDouble = Nz(Me.txtQty, 0) * 2
@@ -238,6 +265,7 @@ def _build_database(path: Path, windows: str) -> None:
         _build_row_forms(app)
         _build_anchor_forms(app)
         _build_menu_forms(app)
+        _build_event_forms(app)
     finally:
         try:
             app.Quit(2)
@@ -466,6 +494,37 @@ def _build_menu_forms(app) -> None:
         sfr.SourceObject = f"Form.{name}"
         sfr.Height = 2500
     app.DoCmd.Close(AC_FORM, "frmMenuMain", AC_SAVE_YES)
+
+
+def _build_event_forms(app) -> None:
+    """frmEvents (continuous) logs the mouse events of its controls; frmEventsMain has the same controls and
+    frmEvents as subform."""
+    component = app.VBE.ActiveVBProject.VBComponents.Add(1)
+    component.Name = "modEvents"
+    component.CodeModule.AddFromString(EVENT_MODULE)
+    app.DoCmd.Save(5, "modEvents")
+    logged = [
+        (AC_TEXT_BOX, "txtLog", AC_DETAIL, 300, 50, 1200, ""),
+        (AC_COMMAND_BUTTON, "cmdLog", AC_DETAIL, 1700, 50, 800, ""),
+        (AC_CHECK_BOX, "chkLog", AC_DETAIL, 2700, 80, 300, ""),
+        (AC_LABEL, "lblLog", AC_DETAIL, 3200, 50, 800, ""),
+    ]
+    code = "".join(EVENT_CODE.format(ctl=ctl[1]) for ctl in logged)
+    _new_form(app, "SELECT * FROM tblItems ORDER BY ID", VIEW_CONTINUOUS, "frmEvents", logged, code=code,
+              detail_height=400)
+    _new_form(app, "", VIEW_SINGLE, "frmEventsMain",
+              [*logged, (AC_SUBFORM, "sfrEvents", AC_DETAIL, 300, 600, 4600, "")], code=code)
+    for name in ("frmEvents", "frmEventsMain"):
+        app.DoCmd.OpenForm(name, 1)
+        frm = app.Forms(name)
+        frm.Controls("lblLog").Caption = "Label"
+        for ctl in logged:
+            for event in ("OnMouseUp", "OnClick", "OnDblClick"):
+                setattr(frm.Controls(ctl[1]), event, "[Event Procedure]")
+        if name == "frmEventsMain":
+            frm.Controls("sfrEvents").SourceObject = "Form.frmEvents"
+            frm.Controls("sfrEvents").Height = 2500
+        app.DoCmd.Close(AC_FORM, name, AC_SAVE_YES)
 
 
 def _is_trusted(path: Path) -> bool:
@@ -802,6 +861,35 @@ def _quit_caller_instance(app, pid) -> None:
             os.system(f"taskkill /F /PID {pid} >NUL 2>&1")
 
 
+def _click_events(control: str, **click) -> str:
+    """Mouse events that one click on a control of frmEventsMain fires."""
+    app = ft._require().app
+    app.Eval("ReadEventLog()")
+    _ok(ft.cmd_click("frmEventsMain", control, **click))
+    return app.Eval("ReadEventLog()")
+
+
+@pytest.mark.parametrize("window_state", ["hidden", "behind"])
+def test_click_fires_its_events_once(database, window_state):
+    _ok(ft.cmd_session("start", open_path=str(database), window_state=window_state))
+    try:
+        _ok(ft.cmd_open("frmEventsMain", inside_width=6000, inside_height=4000))
+        for name in ("txtLog", "cmdLog", "chkLog", "lblLog"):
+            assert _click_events(name) == "up;click;", name
+            for row in (1, 2):
+                assert _click_events(f"sfrEvents.{name}", row=row) == "up;click;", (name, row)
+        for control in ("txtLog", "sfrEvents.txtLog"):
+            assert _click_events("cmdLog") == "up;click;"  # ends the state that the double click leaves (see below)
+            assert _click_events(control, double=True) == "up;click;double;up;", control
+        # a hidden Access fires no Click for text boxes after a double click: reported, never silent
+        result = _ok(ft.cmd_click("frmEventsMain", "txtLog"))
+        suppressed = any("Click event did not run" in text for text in result.get("warnings", []))
+        assert suppressed is (window_state == "hidden"), result
+        assert ft._require().app.Eval("ReadEventLog()") == ("up;" if suppressed else "up;click;")
+    finally:
+        assert ft.cmd_session("stop").get("error") is None
+
+
 def test_attach_to_running_instance(database):
     copy = LIVE_DIR / "Caller.accdb"
     _copy_with_retry(database, copy)
@@ -862,6 +950,12 @@ def test_front_window_state(database):
         state = ft.cmd_state("frmOrders", controls=["txtClicks"])
         assert state["foreground_ok"] is True
         assert state["form_state"]["controls"]["txtClicks"]["Value"] == 2
+        assert ft.cmd_open("frmEventsMain", inside_width=6000, inside_height=4000).get("error") is None
+        app = ft._require().app
+        for control in ("txtLog", "cmdLog", "chkLog", "lblLog", "sfrEvents.txtLog", "sfrEvents.cmdLog"):
+            app.Eval("ReadEventLog()")
+            assert ft.cmd_click("frmEventsMain", control).get("error") is None
+            assert app.Eval("ReadEventLog()") == "up;click;", control
     finally:
         stopped = ft.cmd_session("stop")
     assert stopped["stopped"] is True

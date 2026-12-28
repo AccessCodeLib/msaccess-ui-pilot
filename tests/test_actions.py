@@ -63,6 +63,7 @@ class _FakeSession:
         self.focus_calls = 0
         self.stopped = False
         self.thread_id = 77
+        self.click_suppressed = False
 
     def modal_state(self):
         return {"open": self.modal, "main_enabled": not self.modal,
@@ -103,9 +104,44 @@ def posted(monkeypatch):
     sent = []
     monkeypatch.setattr(ft.w32, "post_chars", lambda hwnd, text, delay=0.01: sent.append(("chars", hwnd, text)))
     monkeypatch.setattr(ft.w32, "post_key", lambda hwnd, key, delay=0.01: sent.append(("key", hwnd, key)))
-    monkeypatch.setattr(ft.w32, "post_click", lambda hwnd, x, y, double=False: sent.append(("click", hwnd, x, y)))
+    monkeypatch.setattr(ft, "_left_click",
+                        lambda session, hwnd, x, y, double=False: sent.append(("click", hwnd, x, y)) or True)
     monkeypatch.setattr(ft.w32, "class_name", lambda hwnd: "OKttbx")
     return sent
+
+
+@pytest.mark.parametrize("double, waits, dialog, expected", [
+    (False, False, False, ["down"]),
+    (False, True, False, ["down", "up"]),
+    (True, False, False, ["down", "dblclk"]),
+    (True, True, False, ["down", "up", "dblclk", "up"]),
+    (True, True, True, ["down"]),  # the click opened a message box
+])
+def test_left_click_releases_only_if_access_waits(session, monkeypatch, double, waits, dialog, expected):
+    sent = []
+    monkeypatch.setattr(ft, "_settle_and_sync", lambda session: not dialog)
+    monkeypatch.setattr(ft.w32, "is_window", lambda hwnd: True)
+    monkeypatch.setattr(ft.w32, "is_visible", lambda hwnd: True)
+    monkeypatch.setattr(ft.w32, "needs_left_up", lambda hwnd: waits)
+    monkeypatch.setattr(ft.w32, "post_left_down",
+                        lambda hwnd, x, y, double=False: sent.append("dblclk" if double else "down"))
+    monkeypatch.setattr(ft.w32, "post_left_up", lambda hwnd, x, y: sent.append("up"))
+    assert ft._left_click(session, 9, 10, 20, double=double) is True
+    assert sent == expected
+
+
+def test_suppressed_click_after_a_hidden_double_click_is_reported(session, monkeypatch):
+    waits = {"text": True, "button": False}
+    monkeypatch.setattr(ft, "_settle_and_sync", lambda session: True)
+    monkeypatch.setattr(ft.w32, "is_window", lambda hwnd: True)
+    monkeypatch.setattr(ft.w32, "is_visible", lambda hwnd: False)
+    monkeypatch.setattr(ft.w32, "needs_left_up", waits.get)
+    monkeypatch.setattr(ft.w32, "post_left_down", lambda hwnd, x, y, double=False: None)
+    monkeypatch.setattr(ft.w32, "post_left_up", lambda hwnd, x, y: None)
+    assert ft._left_click(session, "text", 1, 1, double=True) is True
+    assert ft._left_click(session, "text", 1, 1) is False  # until another kind of control is clicked
+    assert ft._left_click(session, "button", 1, 1) is True
+    assert ft._left_click(session, "text", 1, 1) is True
 
 
 @pytest.mark.parametrize("call", [

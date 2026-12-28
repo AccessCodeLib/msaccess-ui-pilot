@@ -133,7 +133,7 @@ def test_click_sends_nothing_while_access_is_not_in_front(monkeypatch):
     monkeypatch.setattr(ft, "_dialog_guard", lambda session, form: None)
     monkeypatch.setattr(ft, "_result", lambda session, form=None, **extra: extra)
     monkeypatch.setattr(ft, "_call", lambda *a, **k: pytest.fail("no COM call, no input"))
-    monkeypatch.setattr(ft.w32, "post_click", lambda *a, **k: pytest.fail("no click"))
+    monkeypatch.setattr(ft, "_left_click", lambda *a, **k: pytest.fail("no click"))
     assert ft.cmd_click("frmA", "txtA") == {"error": ft.CURSOR_NOT_IN_FRONT}
     assert ft.cmd_combo("frmA", "cboA", text="x") == {"error": ft.CURSOR_NOT_IN_FRONT}
 

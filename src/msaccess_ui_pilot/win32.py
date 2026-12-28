@@ -87,6 +87,8 @@ class GUITHREADINFO(ctypes.Structure):
     ]
 
 
+GA_ROOT = 2
+
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 _user32.GetForegroundWindow.restype = wintypes.HWND
@@ -103,6 +105,8 @@ _user32_ptr.SendMessageTimeoutW.restype = wintypes.LPARAM
 _user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
 _user32.GetParent.argtypes = [wintypes.HWND]
 _user32.GetParent.restype = wintypes.HWND
+_user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+_user32.GetAncestor.restype = wintypes.HWND
 _user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
 _user32.GetWindow.restype = wintypes.HWND
 _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -669,28 +673,46 @@ def post_scroll_page(hwnd: int, horizontal: bool, forward: bool) -> None:
     post(hwnd, WM_HSCROLL if horizontal else WM_VSCROLL, SB_PAGE_FORWARD if forward else SB_PAGE_BACK, 0)
 
 
-def post_click(hwnd: int, x: int, y: int, double: bool = False) -> None:
-    """Left click as posted mouse messages at client coordinates (cursor not moved).
+def post_left_down(hwnd: int, x: int, y: int, double: bool = False) -> None:
+    """Press the left button at client coordinates (cursor not moved).  double: the
+    second press of a double click.  Afterwards see needs_left_up.
 
-    Send it to the outermost OForm window (or OGrid for a datasheet): section
-    windows (OFormSub) and subform windows (OFormChild) do not hit-test controls."""
+    Send it to the outermost OForm window, for rows of a continuous subform to its
+    OFormChild, for a datasheet to its OGrid."""
     lparam = pack_point(x, y)
-    messages = [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, MK_LBUTTON), (WM_LBUTTONUP, 0)]
     if double:
-        messages += [(WM_LBUTTONDBLCLK, MK_LBUTTON), (WM_LBUTTONUP, 0)]
-    for index, (msg, wparam) in enumerate(messages):
-        if index:
-            time.sleep(0.05)
-        try:
-            post(hwnd, msg, wparam, lparam)
-        except OSError:
-            if index and not is_window(hwnd):
-                return  # the click already closed the window (e.g. OK of a dialog form)
-            raise
+        post(hwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, lparam)
+        return
+    post(hwnd, WM_MOUSEMOVE, 0, lparam)
+    time.sleep(0.05)
+    post(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+
+
+def needs_left_up(hwnd: int) -> bool:
+    """Whether Access still waits for the button-up after a processed post_left_down.
+
+    The real button is not pressed, so Access usually completes the click on the
+    posted button-down: MouseDown, MouseUp and Click have run, and a button-up would
+    fire MouseUp again, for text boxes and labels Click as well.  Only text and combo
+    boxes of a hidden Access keep the mouse capture and fire MouseUp and Click on the
+    button-up; so do the cells of a hidden datasheet, without capture (found by
+    experiment, Access 365)."""
+    info = GUITHREADINFO()
+    info.cbSize = ctypes.sizeof(GUITHREADINFO)
+    if not is_window(hwnd) or not _user32.GetGUIThreadInfo(window_thread_pid(hwnd)[0], ctypes.byref(info)):
+        return False
+    if info.hwndCapture:
+        return _user32.GetAncestor(info.hwndCapture, GA_ROOT) == _user32.GetAncestor(hwnd, GA_ROOT)
+    return class_name(hwnd) == "OGrid" and not is_visible(hwnd)
+
+
+def post_left_up(hwnd: int, x: int, y: int) -> None:
+    """Release the left button; only if needs_left_up."""
+    post(hwnd, WM_LBUTTONUP, 0, pack_point(x, y))
 
 
 def post_right_click(hwnd: int, x: int, y: int) -> None:
-    """Right click at client coordinates, same windows as post_click.  Without
+    """Right click at client coordinates, same windows as post_left_down.  Without
     WM_RBUTTONUP: Access fires MouseDown and MouseUp on the posted button-down
     already, a button-up would fire MouseUp a second time (found by experiment)."""
     lparam = pack_point(x, y)

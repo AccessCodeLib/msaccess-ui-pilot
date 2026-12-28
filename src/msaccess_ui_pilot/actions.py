@@ -150,6 +150,34 @@ def _settle_and_sync(session: FormTestSession) -> bool:
     return not _is_blocked(session)
 
 
+CLICK_SUPPRESSED = ("if {control} is a text box, its Click event did not run: after a double click a hidden Access "
+                    "fires no Click for text boxes until a button, check box or label is clicked. Use window_state "
+                    "'behind' to test double clicks")
+
+
+def _left_click(session: FormTestSession, target: int, x: int, y: int, double: bool = False) -> bool:
+    """Left click that fires Click once.  Whether Access needs the button-up is only
+    known after it has processed the button-down (see win32.needs_left_up).
+
+    False if Access suppresses the Click event (CLICK_SUPPRESSED).  A button-down
+    outside the controls would end that, but fires the mouse events of the form."""
+    complete = True
+    for second in (False, True) if double else (False,):
+        w32.post_left_down(target, x, y, double=second)
+        if second and not w32.is_visible(target):
+            session.click_suppressed = True
+        if not _settle_and_sync(session) or not w32.is_window(target):
+            break  # the click opened a dialog or closed the window: it is complete
+        if w32.needs_left_up(target):
+            complete = complete and (second or not session.click_suppressed)
+            w32.post_left_up(target, x, y)
+            if double and not second and not _settle_and_sync(session):
+                break
+        elif not second:
+            session.click_suppressed = False
+    return complete
+
+
 def _resolve(app: Any, form: str, control: Optional[str] = None):
     """(form object that holds the control, control object) for 'ctl' or 'sfrSub.ctl'."""
     frm = app.Forms(form)
@@ -1132,7 +1160,7 @@ def cmd_click(form: str, control: str, double: bool = False, select_all: bool = 
     before = _snapshot(session, form)
     # another row is another record: its value is not the one read here
     toggle = _toggle_snapshot(session, form, control) if row is None and not double and not right else None
-    done = []
+    done, fired = [], True
     session.restore_active()
     if plan.get("enter"):
         try:
@@ -1145,7 +1173,7 @@ def cmd_click(form: str, control: str, double: bool = False, select_all: bool = 
         if right:
             w32.post_right_click(target, x, y)
         else:
-            w32.post_click(target, x, y, double=double and last)
+            fired = _left_click(session, target, x, y, double=double and last)
         done.append({"window_class": w32.class_name(target), "point": [x, y]})
         if right or not _settle_and_sync(session):
             break
@@ -1158,6 +1186,8 @@ def cmd_click(form: str, control: str, double: bool = False, select_all: bool = 
         extra["row_geometry"] = "cached (focus was in the header/footer)"
     if plan.get("warning"):
         extra["warnings"] = [plan["warning"]]
+    if not fired:
+        extra.setdefault("warnings", []).append(CLICK_SUPPRESSED.format(control=control))
     if right and busy:
         extra.setdefault("warnings", []).append(busy)
     if not _is_blocked(session):
@@ -1295,7 +1325,7 @@ def cmd_combo(form: str, control: str, row: Optional[int] = None, text: Optional
         session.restore_active()
         if text is not None:
             _cursor_to(session, target, x, y)
-            w32.post_click(target, x, y)
+            _left_click(session, target, x, y)
             if not _settle_and_sync(session):
                 return _result(session, form, chosen=None)
             _call(session, "select all", _select_all, timeout=3.0)
@@ -1317,7 +1347,7 @@ def cmd_combo(form: str, control: str, row: Optional[int] = None, text: Optional
     except _Blocked as exc:
         return _blocked_result(session, form, exc)
     _cursor_to(session, arrow_target, ax, ay)
-    w32.post_click(arrow_target, ax, ay)
+    _left_click(session, arrow_target, ax, ay)
     popup = None
     end = time.monotonic() + 2.0
     while popup is None and time.monotonic() < end:
@@ -1336,7 +1366,7 @@ def cmd_combo(form: str, control: str, row: Optional[int] = None, text: Optional
     slot = row + (1 if column_heads else 0)
     gx, gy = width // 2, int(row_height * slot + row_height / 2)
     _cursor_to(session, grid, gx, gy)
-    w32.post_click(grid, gx, gy)
+    _left_click(session, grid, gx, gy)
     _settle_and_sync(session)
     _pause(session)
     return _result(session, form, chosen={"row": row})

@@ -200,7 +200,7 @@ def test_right_click_reports_the_menu(menu, monkeypatch, opens):
 
     monkeypatch.setattr(ft, "_click_plan", lambda *args: {"clicks": [(1, 5, 6)], "cached": False})
     monkeypatch.setattr(ft.w32, "post_right_click", right_click)
-    monkeypatch.setattr(ft.w32, "post_click", lambda *args, **kwargs: pytest.fail("left click sent"))
+    monkeypatch.setattr(ft, "_left_click", lambda *args, **kwargs: pytest.fail("left click sent"))
     monkeypatch.setattr(ft.w32, "class_name", lambda hwnd: "OForm")
     result = ft.cmd_click("frmOrders", "txtCustomer", button="right")
     assert clicks == [(1, 5, 6)]
