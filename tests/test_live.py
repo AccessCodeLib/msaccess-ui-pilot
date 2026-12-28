@@ -19,6 +19,7 @@ Run with:
 """
 
 import os
+import pprint
 import shutil
 import sys
 import time
@@ -34,6 +35,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("MSACCESS_UI_PILOT_LIVE_TESTS") !
 LIVE_DIR = Path(os.environ.get("MSACCESS_UI_PILOT_LIVE_DIR") or Path(__file__).resolve().parent / "live-data")
 
 from msaccess_ui_pilot import actions as ft  # noqa: E402
+from msaccess_ui_pilot import menu as mnu  # noqa: E402
 from msaccess_ui_pilot import win32 as w32  # noqa: E402
 from msaccess_ui_pilot.session import msaccess_pids as _list_msaccess_pids  # noqa: E402
 from msaccess_ui_pilot.session import wait_pid_gone as _wait_pid_gone  # noqa: E402
@@ -50,6 +52,9 @@ AC_DETAIL, AC_HEADER, AC_FOOTER = 0, 1, 2
 AC_CMD_FORM_HDR_FTR = 36
 AC_CMD_TABULAR_LAYOUT = 569
 VIEW_SINGLE, VIEW_CONTINUOUS, VIEW_DATASHEET = 0, 1, 2
+# Database property UseMDIMode.  Tabbed documents (default of new databases) fill the Access window
+# and ignore InsideWidth/InsideHeight.
+MDI_MODES = {"overlapping": 1, "tabbed": 0}
 
 CHECKS_CODE = """
 Private Sub Form_BeforeUpdate(Cancel As Integer)
@@ -186,7 +191,7 @@ End Sub
 """
 
 
-def _build_database(path: Path) -> None:
+def _build_database(path: Path, windows: str) -> None:
     """tblOrders + frmOrders (single form) built in an own, hidden Access."""
     import win32com.client
 
@@ -197,6 +202,7 @@ def _build_database(path: Path) -> None:
     try:
         app.NewCurrentDatabase(str(path))
         db = app.CurrentDb()
+        db.Properties("UseMDIMode").Value = MDI_MODES[windows]
         db.Execute("CREATE TABLE tblOrders (ID COUNTER CONSTRAINT pkOrders PRIMARY KEY, "
                    "Customer TEXT(50), Status TEXT(20), Paid YESNO, Qty LONG)")
         for i in range(1, 6):
@@ -490,12 +496,18 @@ def _copy_with_retry(source: Path, target: Path) -> None:
             time.sleep(0.5)
 
 
+@pytest.fixture(scope="module", params=list(MDI_MODES))
+def windows(request):
+    """How the test database shows its forms; every test runs with both."""
+    return request.param
+
+
 @pytest.fixture(scope="module")
-def template():
+def template(windows):
     LIVE_DIR.mkdir(parents=True, exist_ok=True)
     path = LIVE_DIR / "Orders-template.accdb"
     path.unlink(missing_ok=True)
-    _build_database(path)
+    _build_database(path, windows)
     if not _is_trusted(path):
         pytest.fail(f"{LIVE_DIR} is not a trusted location: the event procedures would not run; "
                     "set MSACCESS_UI_PILOT_LIVE_DIR to a trusted folder")
@@ -600,9 +612,10 @@ def test_continuous_datasheet_and_subforms_without_foreground(database, window_s
         assert _state("frmItems", controls=["chkDone"])["controls"]["chkDone"]["Value"] in (True, -1)
 
         with pytest.raises(RuntimeError, match="not visible"):
-            ft.cmd_click("frmItems", "txtName", row=25)
-        _ok(ft.cmd_prepare("frmItems", [{"goto": 25}]))
-        far = _ok(ft.cmd_click("frmItems", "txtName", row=26))  # goto puts 25 on top
+            ft.cmd_click("frmItems", "txtName", row=30)
+        # first 30, then back: 26 and 27 are visible in a small and in a high window
+        _ok(ft.cmd_prepare("frmItems", [{"goto": 30}, {"goto": 25}]))
+        far = _ok(ft.cmd_click("frmItems", "txtName", row=26))
         assert far["form_state"]["current_record"] == 26
 
         # header button and text box, then a detail row with the remembered geometry
@@ -698,7 +711,8 @@ def test_dialogs_without_foreground(database, window_state):
     started = _ok(ft.cmd_session("start", open_path=str(database), window_state=window_state))
     pid = started["pid"]
     try:
-        _ok(ft.cmd_open("frmChecks", inside_width=6500, inside_height=3000))
+        # high enough for the whole detail section: otherwise PageDown scrolls instead of leaving the record
+        _ok(ft.cmd_open("frmChecks", inside_width=6500, inside_height=7000))
 
         # BeforeUpdate MsgBox raised by a COM save (precondition): Yes -> the blocked call finishes, saved
         _ok(ft.cmd_prepare("frmChecks", [{"goto": 1}, {"value": {"txtNote": "ask yes"}}]))
@@ -824,6 +838,17 @@ def test_attach_without_match(database):
     assert ft._session is None
 
 
+def test_ignored_size_is_reported(own_session, windows):
+    """As tabbed documents, forms fill the Access window: open warns instead of claiming the requested size."""
+    opened = _ok(ft.cmd_open("frmItems", inside_width=6000, inside_height=3400))
+    if windows == "tabbed":
+        frm = ft._session.app.Forms("frmItems")
+        assert f"{frm.InsideWidth} x {frm.InsideHeight} twips" in opened["warnings"][0]
+    else:
+        assert "warnings" not in opened
+    assert "warnings" not in _ok(ft.cmd_open("frmOrders"))
+
+
 def test_front_window_state(database):
     started = ft.cmd_session("start", open_path=str(database), window_state="front")
     pid = started["pid"]
@@ -945,7 +970,7 @@ def own_session(database):
 
 
 def test_click_finds_controls_moved_by_anchoring(own_session):
-    _ok(ft.cmd_open("frmAnchors"))
+    _ok(ft.cmd_open("frmAnchors", inside_width=12000, inside_height=4000))
     design_x = w32.dpi_for_window(w32.main_window(own_session["pid"])) * 6150 // 1440
     clicked = _ok(ft.cmd_click("frmAnchors", "chkRight"))
     assert clicked["clicks"][0]["point"][0] > design_x + 100, "the window is not wider than the form"
@@ -954,14 +979,14 @@ def test_click_finds_controls_moved_by_anchoring(own_session):
 
 
 def test_covered_control_is_an_error(own_session):
-    _ok(ft.cmd_open("frmAnchors"))
+    _ok(ft.cmd_open("frmAnchors", inside_width=12000, inside_height=4000))
     with pytest.raises(RuntimeError, match="chkCovered cannot be clicked.*lblCover"):
         ft.cmd_click("frmAnchors", "chkCovered")
     assert _state("frmAnchors", controls=["chkCovered"])["controls"]["chkCovered"]["Value"] == 0
 
 
 def test_click_in_a_scrolled_form(own_session):
-    _ok(ft.cmd_open("frmWide"))
+    _ok(ft.cmd_open("frmWide", inside_width=8000, inside_height=4000))
     _ok(ft.cmd_prepare("frmWide", [{"focus": "txtFarRight"}]))  # Access scrolls to the right
     for control in ("chkFarRight", "chkLeft", "chkFarRight"):
         clicked = _ok(ft.cmd_click("frmWide", control))
@@ -985,7 +1010,7 @@ def _done_ids() -> list:
     ("frmRowsMain", "sfrRows.chkLeft", "sfrRows"),
 ])
 def test_click_in_rows_moved_by_anchoring(own_session, form, control, subform):
-    _ok(ft.cmd_open(form))
+    _ok(ft.cmd_open(form, inside_width=12000, inside_height=7000))
     expected = []
     for goto, row in ((None, None), (None, 3), (None, 2), (20, 20), (None, 21)):  # also scrolled
         if goto:
@@ -1002,7 +1027,7 @@ def test_click_in_rows_moved_by_anchoring(own_session, form, control, subform):
 
 
 def test_new_row_covered_control_and_stretched_combo(own_session):
-    _ok(ft.cmd_open("frmRows"))
+    _ok(ft.cmd_open("frmRows", inside_width=12000, inside_height=7000))
     _ok(ft.cmd_combo("frmRows", "cboOrder", row=2))  # the arrow is at the end of the stretched box
     assert _state("frmRows", controls=["cboOrder"])["controls"]["cboOrder"]["Value"] in (3, "3")
     for row in (None, 3):
@@ -1044,7 +1069,7 @@ def menu_session(database, request):
 
 def _open_context_menu(form, control, row=None) -> dict:
     result = _ok(ft.cmd_click(form, control, row=row, button="right"))
-    assert result["menu"]["open"] is True, result
+    assert result["menu"]["open"] is True, pprint.pformat(result)  # complete, pytest shortens a dict
     return result
 
 
@@ -1071,6 +1096,17 @@ def test_context_menu(menu_session, name):
     chosen = _ok(ft.cmd_menu("choose", text="&Filter by name", form=form))
     assert chosen["chosen"]["text"] == "Filter by name" and "menu" not in chosen
     assert _menu_log() == "filter 1;"
+
+    # an open submenu, as the mouse pointer opens it: the wanted entry is in the menu behind it
+    _open_context_menu(form, "txtName")
+    session = ft._session
+    more = [entry["text"] for entry in MENU_ENTRIES].index("More")
+    assert mnu.mark_entry(session.pid, session.open_menu(), more)
+    w32.post_key_down(session.open_menu().target, "right")
+    time.sleep(1)
+    assert [entry["text"] for entry in session.open_menu().entries] == ["Inner"]
+    assert _ok(ft.cmd_menu("choose", text="Filter by name", form=form))["chosen"]["text"] == "Filter by name"
+    assert _menu_log() == "up 2;filter 1;"
 
     # close without choosing
     _open_context_menu(form, "txtName")

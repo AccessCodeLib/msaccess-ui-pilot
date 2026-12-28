@@ -223,6 +223,20 @@ def test_disabled_main_window_counts_as_modal(env, monkeypatch):
         session.stop()
 
 
+def test_modal_state_waits_for_the_dialog(env, monkeypatch):
+    """Access disables the main window shortly before the dialog is visible."""
+    session = fs.FormTestSession().start(str(env.db))
+    popup = {"hwnd": 7, "class": "OFormPopup", "title": "frmPopup"}
+    answers = [[], [], [popup]]
+    try:
+        monkeypatch.setattr(fs.w32, "modal_windows", lambda pid: answers.pop(0) if len(answers) > 1 else answers[0])
+        monkeypatch.setattr(fs.w32, "is_enabled", lambda hwnd: False)
+        assert session.modal_state() == {"open": True, "main_enabled": False, "dialogs": [popup]}
+    finally:
+        answers[:] = [[]]
+        session.stop()
+
+
 # -- calls with timeout ----------------------------------------------------------------------
 
 class _ComError(Exception):

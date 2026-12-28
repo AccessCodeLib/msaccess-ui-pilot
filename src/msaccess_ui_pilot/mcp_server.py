@@ -105,8 +105,10 @@ TOOLS = [
                 "view": {"type": "string", "enum": ["form", "datasheet"], "default": "form"},
                 "where": {"type": "string", "description": "WhereCondition for OpenForm"},
                 "open_args": {"type": "string", "description": "OpenArgs for OpenForm"},
-                "inside_width": {"type": "integer", "description": "InsideWidth in twips after opening"},
-                "inside_height": {"type": "integer", "description": "InsideHeight in twips after opening"},
+                "inside_width": {"type": "integer",
+                                 "description": "InsideWidth in twips after opening (form view only; ignored with a "
+                                                "warning if the database shows forms as tabbed documents)"},
+                "inside_height": {"type": "integer", "description": "InsideHeight in twips after opening (see inside_width)"},
             },
             "required": ["form"],
         },

@@ -20,6 +20,9 @@ Tested with Microsoft 365 Access x64 and Python 3.12.
   No `SendKeys`, `SendInput`, `keybd_event`, `mouse_event`. The cursor does not move (unless `show_cursor` is on)
   and the user can keep working.
 - **Preconditions** may bypass events on purpose (`OpenForm`, `Bookmark`, `SetFocus`, `Value`).
+- **Form size:** `open` sets `inside_width` / `inside_height`, but Access ignores them when the database shows forms
+  as tabbed documents (the default of new databases). Then the form fills the Access window, and the result contains
+  a warning with the actual size.
 - **State** is read through the object model (`Value`, `Enabled`, `Dirty`, `CurrentRecord`, saved record via DAO).
 - **Dialogs** (`MsgBox`, `InputBox`, `acDialog` forms) are detected without COM and answered by button id.
   Built-in Access messages (required field, validation rule, delete confirmation) do not appear in an
@@ -30,7 +33,8 @@ Tested with Microsoft 365 Access x64 and Python 3.12.
   submenus cannot be chosen. The entry is marked with the Down key and run with Enter, as window messages to the menu.
   While a menu is open, the other commands send no input and report it.
   **A context menu is visible on the screen even if Access is hidden**, above all other windows; `ShowPopup` without
-  coordinates opens it at the real mouse pointer. Don't click while a menu is open: you could hit an entry.
+  coordinates opens it at the real mouse pointer. If the pointer marks another entry or opens a submenu meanwhile,
+  `menu` corrects that before it chooses. Don't click while a menu is open: you could hit an entry.
 
 Controls are addressed by name (`txtQty`, subform controls as `sfrItems.txtQty`); the tool computes the position
 (twips, DPI, sections, continuous form rows, datasheet cells).
@@ -160,7 +164,8 @@ uv pip install --python .venv\Scripts\python.exe -e ".[test]"
 
 Unit tests run without Access. Live tests start their own Access instances (and only end those). They build a
 test database in `MSACCESS_UI_PILOT_LIVE_DIR` (default `tests/live-data`); the folder must be a trusted location,
-otherwise the tests fail.
+otherwise the tests fail. Every live test runs twice, with overlapping windows and with tabbed documents
+(`-k overlapping` or `-k tabbed` for one of them); all of them take about 25 minutes.
 
 ```
 set MSACCESS_UI_PILOT_LIVE_TESTS=1
@@ -169,7 +174,9 @@ set MSACCESS_UI_PILOT_LIVE_DIR=<trusted folder>
 ```
 
 `test_front_window_state` brings Access to the foreground for a moment; `test_screen_recording_pace_and_cursor`
-also moves the real mouse cursor. The context menu tests show menus on the screen. Don't use the PC while the live tests run.
+also moves the real mouse cursor. Don't use the PC while these and `test_click_and_keys_after_access_lost_the_foreground`
+run. The other tests don't need that, but they fail if you click into their Access windows or into a context menu that
+they show on the screen.
 
 ## License
 

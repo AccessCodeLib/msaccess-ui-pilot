@@ -397,6 +397,24 @@ def cmd_session(action: str, open_path: Optional[str] = None, window_state: Opti
 
 # -- msaccess_ui_pilot_open -------------------------------------------------------------------------------
 
+SIZE_TOLERANCE = 30  # twips: Access rounds InsideWidth/InsideHeight to whole pixels
+
+
+def size_warning(requested: tuple[Optional[int], Optional[int]], actual: tuple[int, int]) -> Optional[str]:
+    """Warning if the form did not get the requested (InsideWidth, InsideHeight); None or 0 = not requested.
+
+    Access ignores both without an error when it shows forms as tabbed documents
+    (database property UseMDIMode 0, the default of new databases): the form
+    fills the Access window (found by experiment, Access 365)."""
+    if all(not want or abs(want - have) <= SIZE_TOLERANCE for want, have in zip(requested, actual)):
+        return None
+    wanted = ", ".join(f"{name} {want}" for name, want in zip(("inside_width", "inside_height"), requested) if want)
+    return (f"the form did not get the requested size ({wanted}): it is {actual[0]} x {actual[1]} twips inside. "
+            "Access ignores the size when the database shows forms as tabbed documents, and it is not set in "
+            "datasheet view. More or fewer rows can be visible than expected: bring a row into view with a "
+            "prepare step (goto, sel_top).")
+
+
 def cmd_open(form: str, action: str = "open", view: str = "form", where: Optional[str] = None,
                  open_args: Optional[str] = None, inside_width: Optional[int] = None,
                  inside_height: Optional[int] = None) -> dict:
@@ -426,15 +444,17 @@ def cmd_open(form: str, action: str = "open", view: str = "form", where: Optiona
                 frm.InsideWidth = int(inside_width)
             if inside_height:
                 frm.InsideHeight = int(inside_height)
-        return True
+        if inside_width or inside_height:
+            return size_warning((inside_width, inside_height), (frm.InsideWidth, frm.InsideHeight))
+        return None
 
     try:
-        _call(session, f"open {form}", open_form)
+        warning = _call(session, f"open {form}", open_form)
     except _Blocked as exc:
         return _blocked_result(session, None, exc)
     _remember_detail_geometry(session, form)
     _pause(session)
-    return _result(session, form)
+    return _result(session, form, **({"warnings": [warning]} if warning else {}))
 
 
 # -- msaccess_ui_pilot_prepare ------------------------------------------------------------------------------
@@ -1513,11 +1533,12 @@ def cmd_menu(action: str = "read", text: Optional[str] = None, form: Optional[st
             return _result(session, form, error="the menu did not close")
         _settle_and_sync(session)
         return _result(session, form, menu_closed=True)
+    menu = mnu.menu_with_entry(session.pid, menu, text)
     index = mnu.choose_entry(menu.entries, text)
     if not mnu.mark_entry(session.pid, menu, index):
         return _result(session, form, error=f"the menu entry {menu.entries[index]['text']!r} could not be marked "
-                                            "(the menu closed or changed, or the mouse pointer is on it); "
-                                            "nothing was chosen")
+                                            "(the menu closed or changed, or the mouse pointer keeps moving on "
+                                            "it); nothing was chosen")
     w32.post_key_down(menu.target, "enter")
     if not mnu.wait_closed(menu, 3.0):
         return _result(session, form, error="the menu is still open after Enter; the entry was probably not run")

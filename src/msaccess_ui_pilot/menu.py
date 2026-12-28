@@ -18,10 +18,13 @@ Entries are chosen with Down and Enter, not with a mouse message: when another
 window covers the entry on the screen, a posted click is lost without an error (a
 Net UI menu even closes); keys arrive, and the marked entry can be checked before
 Enter is sent.  Down also stops at disabled entries.
+
+The user goes on working meanwhile: the real mouse pointer over an open menu marks
+another entry or opens a submenu.  mark_entry closes such a submenu and goes on.
 """
 
 import time
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from . import win32 as w32
 
@@ -43,6 +46,7 @@ STATE_HAS_POPUP = 0x40000000
 
 MAX_DEPTH = 4  # Net UI: window > group > entry
 MARK_WAIT = 0.4  # seconds for the menu to mark the next entry after Down
+MARK_ROUNDS = 3  # times through the menu, if the mouse pointer marks other entries meanwhile
 
 
 # -- pure helpers ----------------------------------------------------------------------------
@@ -67,11 +71,16 @@ def marked_index(states: list) -> Optional[int]:
     return None
 
 
+def entries_with(entries: list, text: str) -> list:
+    """Indexes of the entries with this text ('&' of the access key and case do not matter)."""
+    wanted = {text.strip().casefold(), text.replace("&", "").strip().casefold()}
+    return [i for i, entry in enumerate(entries) if entry["text"].casefold() in wanted]
+
+
 def choose_entry(entries: list, text: str) -> int:
     """Index of the entry with this text ('&' of the access key and case do not
     matter).  ValueError if it is missing, ambiguous, disabled or a submenu."""
-    wanted = {text.strip().casefold(), text.replace("&", "").strip().casefold()}
-    found = [i for i, entry in enumerate(entries) if entry["text"].casefold() in wanted]
+    found = entries_with(entries, text)
     offered = ", ".join(repr(entry["text"]) for entry in entries)
     if not found:
         raise ValueError(f"no entry {text!r} in the open menu; it offers: {offered}")
@@ -152,8 +161,8 @@ class OpenMenu:
         return w32.is_window(self.hwnd) and w32.is_visible(self.hwnd)
 
 
-def find_menu(pid: int) -> Optional[OpenMenu]:
-    """The open context menu of process pid (the innermost if a submenu is open), or None."""
+def find_menus(pid: int) -> Iterator[OpenMenu]:
+    """The open context menus of process pid: an open submenu comes before its parent."""
     for window in w32.top_windows(pid):
         cls = window["class"]
         if cls not in MENU_CLASSES:
@@ -163,16 +172,34 @@ def find_menu(pid: int) -> Optional[OpenMenu]:
         items = _read_items(target) if target and w32.responds(target) else []
         if not items and cls == NET_UI_MENU:
             continue  # the class is also used for tool tips and toolbars
-        return OpenMenu(hwnd, cls, target, items)
-    return None
+        yield OpenMenu(hwnd, cls, target, items)
+
+
+def find_menu(pid: int) -> Optional[OpenMenu]:
+    """The open context menu of process pid (the innermost if a submenu is open), or None."""
+    return next(find_menus(pid), None)
+
+
+def menu_with_entry(pid: int, menu: OpenMenu, text: str) -> OpenMenu:
+    """The open menu that has an entry with this text; `menu` if there is none.  The
+    mouse pointer may have opened a submenu in front of the wanted menu."""
+    for candidate in (menu, *find_menus(pid)):
+        if entries_with(candidate.entries, text):
+            return candidate
+    return menu
 
 
 # -- input -----------------------------------------------------------------------------------
 
 def mark_entry(pid: int, menu: OpenMenu, index: int) -> bool:
-    """Press Down until the entry is marked.  False if that did not work."""
-    current: Optional[OpenMenu] = menu
-    for _ in range(len(menu.entries) + 2):
+    """Press Down until the entry is marked; a submenu that the mouse pointer opened
+    is closed first.  False if that did not work."""
+    current = find_menu(pid)
+    for _ in range(MARK_ROUNDS * (len(menu.entries) + 2)):
+        if current is not None and current.hwnd != menu.hwnd and menu.is_open:
+            _escape(current)
+            current = find_menu(pid)
+            continue
         if current is None or current.hwnd != menu.hwnd or current.entries != menu.entries:
             return False  # closed, or its entries changed
         if current.marked == index:
@@ -197,12 +224,21 @@ def wait_closed(menu: OpenMenu, timeout: float) -> bool:
     return True
 
 
+def _escape(menu: OpenMenu) -> None:
+    """Close this menu or submenu; no error if it closed by itself meanwhile."""
+    try:
+        w32.post_key_down(menu.target or menu.hwnd, "escape")
+    except OSError:
+        if menu.is_open:
+            raise
+    wait_closed(menu, 1.0)
+
+
 def close_menu(pid: int, attempts: int = 5) -> bool:
     """Escape until no menu is open (one Escape per open submenu)."""
     for _ in range(attempts):
         menu = find_menu(pid)
         if menu is None:
             return True
-        w32.post_key_down(menu.target or menu.hwnd, "escape")
-        wait_closed(menu, 1.0)
+        _escape(menu)
     return find_menu(pid) is None

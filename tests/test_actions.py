@@ -144,6 +144,39 @@ def test_start_needs_open_path(monkeypatch):
         ft.cmd_session("start")
 
 
+@pytest.mark.parametrize("requested, actual, warns", [
+    ((6000, 3400), (6000, 3398), False),  # rounded to pixels
+    ((6000, 3400), (18938, 10523), True),
+    ((6000, None), (6000, 10523), False),
+    ((None, 3400), (18938, 10523), True),
+    ((None, None), (18938, 10523), False),
+])
+def test_size_warning(requested, actual, warns):
+    warning = ft.size_warning(requested, actual)
+    assert (warning is not None) == warns
+    if warns:
+        assert "18938 x 10523" in warning and "None" not in warning
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_open_reports_an_ignored_size(session, monkeypatch, fixed):
+    class Sized(_Form):
+        def __setattr__(self, name, value):
+            if not fixed:
+                object.__setattr__(self, name, value)
+
+        InsideWidth, InsideHeight = 18938, 10523
+
+    form = Sized()
+    monkeypatch.setattr(session.app, "Forms", lambda name: form)
+    monkeypatch.setattr(session.app, "DoCmd", types.SimpleNamespace(OpenForm=lambda *args: None), raising=False)
+    monkeypatch.setattr(ft, "_remember_detail_geometry", lambda *args: None)
+    opened = ft.cmd_open("frmOrders", inside_width=6000, inside_height=3400)
+    assert opened.get("error") is None
+    assert bool(opened.get("warnings")) == fixed
+    assert "warnings" not in ft.cmd_open("frmOrders")
+
+
 def test_keys_reread_focus_window_before_every_step(session, posted):
     result = ft.cmd_keys([{"chars": "Ann"}, {"key": "tab"}], form="frmOrders")
     assert posted == [("chars", 101, "Ann"), ("key", 102, "tab")]

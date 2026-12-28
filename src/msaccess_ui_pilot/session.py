@@ -46,6 +46,9 @@ _HRESULT_NAMES = {
 }
 
 
+DIALOG_APPEARS = 0.3  # seconds: longest wait for the dialog after Access disabled its main window
+
+
 class DialogOpen(RuntimeError):
     """A modal window of the own Access is open; a blocking COM call would hang."""
 
@@ -446,8 +449,16 @@ class FormTestSession:
         return w32.foreground_info(self.pid)
 
     def modal_state(self) -> dict:
-        """Is a modal window open?  Uses only window queries, safe while a dialog blocks Access."""
+        """Is a modal window open?  Uses only window queries, safe while a dialog blocks Access.
+
+        Access disables its main window up to about 16 ms before the dialog is
+        visible (measured with an acDialog form): wait for it, so that an open
+        dialog is not reported without its description."""
+        end = time.monotonic() + DIALOG_APPEARS
         windows = w32.modal_windows(self.pid)
+        while not windows and not w32.is_enabled(self.main_hwnd) and time.monotonic() < end:
+            time.sleep(0.01)
+            windows = w32.modal_windows(self.pid)
         dialogs = [w32.dialog_info(w["hwnd"]) if w["class"] == "#32770"
                    else {"hwnd": w["hwnd"], "class": w["class"], "title": w["title"]}
                    for w in windows]
