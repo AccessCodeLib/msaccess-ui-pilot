@@ -497,8 +497,9 @@ def _build_menu_forms(app) -> None:
 
 
 def _build_event_forms(app) -> None:
-    """frmEvents (continuous) logs the mouse events of its controls; frmEventsMain has the same controls and
-    frmEvents as subform."""
+    """Forms that log the mouse events of their controls.  frmEvents: continuous; frmEventsDeep: single;
+    frmEventsSingle: single, with a combo box, a button in the header and frmEventsDeep as subform.
+    frmEventsMain has frmEvents and frmEventsSingle as subforms."""
     component = app.VBE.ActiveVBProject.VBComponents.Add(1)
     component.Name = "modEvents"
     component.CodeModule.AddFromString(EVENT_MODULE)
@@ -512,18 +513,35 @@ def _build_event_forms(app) -> None:
     code = "".join(EVENT_CODE.format(ctl=ctl[1]) for ctl in logged)
     _new_form(app, "SELECT * FROM tblItems ORDER BY ID", VIEW_CONTINUOUS, "frmEvents", logged, code=code,
               detail_height=400)
-    _new_form(app, "", VIEW_SINGLE, "frmEventsMain",
-              [*logged, (AC_SUBFORM, "sfrEvents", AC_DETAIL, 300, 600, 4600, "")], code=code)
-    for name in ("frmEvents", "frmEventsMain"):
+    _new_form(app, "", VIEW_SINGLE, "frmEventsDeep", logged, code=code)
+    _new_form(app, "", VIEW_SINGLE, "frmEventsSingle", [
+        *logged,
+        (AC_COMBO_BOX, "cboLog", AC_DETAIL, 300, 450, 1500, ""),
+        (AC_SUBFORM, "sfrDeep", AC_DETAIL, 100, 900, 4200, ""),
+        (AC_COMMAND_BUTTON, "cmdHdrLog", AC_HEADER, 300, 100, 1000, ""),
+    ], code=code + EVENT_CODE.format(ctl="cmdHdrLog"), header_footer=True)
+    _new_form(app, "", VIEW_SINGLE, "frmEventsMain", [
+        *logged,
+        (AC_SUBFORM, "sfrEvents", AC_DETAIL, 300, 600, 4600, ""),
+        (AC_SUBFORM, "sfrSingle", AC_DETAIL, 5100, 50, 4700, ""),
+    ], code=code)
+    subforms = {"frmEventsSingle": {"sfrDeep": ("frmEventsDeep", 900)},
+                "frmEventsMain": {"sfrEvents": ("frmEvents", 2500), "sfrSingle": ("frmEventsSingle", 3300)}}
+    for name in ("frmEvents", "frmEventsDeep", "frmEventsSingle", "frmEventsMain"):
         app.DoCmd.OpenForm(name, 1)
         frm = app.Forms(name)
         frm.Controls("lblLog").Caption = "Label"
-        for ctl in logged:
+        names = [ctl[1] for ctl in logged]
+        if name == "frmEventsSingle":
+            names.append("cmdHdrLog")
+            frm.Controls("cboLog").RowSourceType = "Value List"
+            frm.Controls("cboLog").RowSource = "Red;Green;Blue"
+        for ctl_name in names:
             for event in ("OnMouseUp", "OnClick", "OnDblClick"):
-                setattr(frm.Controls(ctl[1]), event, "[Event Procedure]")
-        if name == "frmEventsMain":
-            frm.Controls("sfrEvents").SourceObject = "Form.frmEvents"
-            frm.Controls("sfrEvents").Height = 2500
+                setattr(frm.Controls(ctl_name), event, "[Event Procedure]")
+        for sfr_name, (source, height) in subforms.get(name, {}).items():
+            frm.Controls(sfr_name).SourceObject = f"Form.{source}"
+            frm.Controls(sfr_name).Height = height
         app.DoCmd.Close(AC_FORM, name, AC_SAVE_YES)
 
 
@@ -886,6 +904,26 @@ def test_click_fires_its_events_once(database, window_state):
         suppressed = any("Click event did not run" in text for text in result.get("warnings", []))
         assert suppressed is (window_state == "hidden"), result
         assert ft._require().app.Eval("ReadEventLog()") == ("up;" if suppressed else "up;click;")
+    finally:
+        assert ft.cmd_session("stop").get("error") is None
+
+
+@pytest.mark.parametrize("window_state", ["hidden", "behind"])
+def test_click_in_single_form_subforms(database, window_state):
+    _ok(ft.cmd_session("start", open_path=str(database), window_state=window_state))
+    try:
+        _ok(ft.cmd_open("frmEventsMain", inside_width=10000, inside_height=4500))
+        controls = [f"{path}.{name}" for path in ("sfrSingle", "sfrSingle.sfrDeep")
+                    for name in ("txtLog", "cmdLog", "chkLog", "lblLog")] + ["sfrSingle.cmdHdrLog"]
+        for control in controls:
+            assert _click_events("cmdLog") == "up;click;"  # the focus comes from the main form
+            for _ in range(2):  # and is in the subform already
+                assert _click_events(control) == "up;click;", control
+        for choice, value in (({"row": 1}, "Green"), ({"text": "Blue"}, "Blue")):
+            assert _click_events("txtLog") == "up;click;"
+            _ok(ft.cmd_combo("frmEventsMain", "sfrSingle.cboLog", **choice))
+            state = _ok(ft.cmd_state("frmEventsMain", controls=["cboLog"], subform="sfrSingle"))
+            assert state["form_state"]["controls"]["cboLog"]["Value"] == value
     finally:
         assert ft.cmd_session("stop").get("error") is None
 

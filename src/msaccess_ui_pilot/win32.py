@@ -353,10 +353,6 @@ def focus_window(thread_id: int) -> int:
     return info.hwndFocus or 0
 
 
-def parent(hwnd: int) -> int:
-    return _user32.GetParent(hwnd) or 0
-
-
 def child_windows(parent_hwnd: int) -> list[dict]:
     """All descendant windows: hwnd, class, text, parent, visible."""
     result: list[dict] = []
@@ -406,14 +402,6 @@ def rect_in(hwnd: int, ref: int) -> tuple[int, int, int, int]:
     pt = wintypes.POINT(left, top)
     _user32.ScreenToClient(ref, ctypes.byref(pt))
     return pt.x, pt.y, right - left, bottom - top
-
-
-def map_client_point(src: int, dst: int, x: int, y: int) -> tuple[int, int]:
-    """Client point of window src in client coordinates of window dst."""
-    pt = wintypes.POINT(x, y)
-    _user32.ClientToScreen(src, ctypes.byref(pt))
-    _user32.ScreenToClient(dst, ctypes.byref(pt))
-    return pt.x, pt.y
 
 
 def dpi_for_window(hwnd: int) -> int:
@@ -677,8 +665,8 @@ def post_left_down(hwnd: int, x: int, y: int, double: bool = False) -> None:
     """Press the left button at client coordinates (cursor not moved).  double: the
     second press of a double click.  Afterwards see needs_left_up.
 
-    Send it to the outermost OForm window, for rows of a continuous subform to its
-    OFormChild, for a datasheet to its OGrid."""
+    Send it to the window of the form that holds the control: OForm, for a subform its
+    OFormChild, for a datasheet its OGrid."""
     lparam = pack_point(x, y)
     if double:
         post(hwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, lparam)

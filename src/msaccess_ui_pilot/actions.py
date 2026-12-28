@@ -624,14 +624,6 @@ def _section_height(frm: Any, index: int) -> int:
     return _twips(win32com.client.Dispatch(section), "Height")
 
 
-def _parent_chain(hwnd: int) -> list[tuple[int, str]]:
-    chain, current = [], hwnd
-    while current:
-        chain.append((current, w32.class_name(current)))
-        current = w32.parent(current)
-    return chain
-
-
 # Continuous forms: (CurrentRecord, CurrentSectionTop) per form window, taken
 # while the focus is in the detail section.  CurrentSectionTop refers to the
 # section that has the focus, so with the focus in the header or footer the
@@ -770,9 +762,10 @@ def _focus_in_subform_path(app: Any, form: str, control: str) -> bool:
 
 
 def _enter_subform(app: Any, form: str, control: str) -> None:
-    """Rows of a continuous or datasheet subform: a click on the subform's own
-    window (OFormChild / OGrid) moves the record but not the focus.  So set the
-    focus to the subform control before the click, if it is not inside yet."""
+    """A click on the subform's own window (OFormChild / OGrid) acts on the control or
+    the record but does not move the focus into the subform; a click on the outer form
+    does only that and fires no event of the control.  So set the focus to the subform
+    control before the click, if it is not inside yet."""
     if "." not in control or _focus_in_subform_path(app, form, control):
         return
     outer = app.Forms(form)
@@ -917,7 +910,8 @@ def _row_point(frm: Any, ctl: Any, hwnd: int, section: geo.Rect, dpi: int, x: in
 def _click_plan(app: Any, form: str, control: str, row=None,
                 x_frac: float = 0.5, y_frac: float = 0.5) -> dict:
     """Clicks needed for one user click on a control: [(window, x, y), ...] in
-    client coordinates.  Normally one click on the outermost OForm window."""
+    client coordinates.  One click on the window of the form that holds the control;
+    enter: first set the focus into the subform (_enter_subform)."""
     frm, ctl = _resolve(app, form, control)
     if frm.CurrentView == CURRENT_VIEW_DATASHEET:
         clicks, cached = _grid_clicks(app, form, control, frm, row)
@@ -939,22 +933,14 @@ def _click_plan(app: Any, form: str, control: str, row=None,
             detail_height=_section_height(frm, 0), x_frac=x_frac, y_frac=y_frac,
             section_left=_section_left(frm))
         x, y, in_view = _row_point(frm, ctl, hwnd, rect, dpi, x, y, x_frac, y_frac)
-        if "." in control:
-            # continuous subform: the outer OForm would only bring the focus in
-            plan = {"clicks": [(hwnd, x, y)], "cached": cached, "enter": True}
-            if not in_view:
-                plan["warning"] = OUT_OF_VIEW.format(control=control)
-            return plan
     else:
         real = _real_point(frm, ctl, hwnd, rect, dpi, x_frac, y_frac)
         if real:
             x, y, in_view = real
         else:
             x, y = geo.control_point(rect, *_control_place(ctl), dpi, x_frac, y_frac)
-    top = geo.outermost_form(_parent_chain(hwnd)) or hwnd
-    if top != hwnd:
-        x, y = w32.map_client_point(hwnd, top, x, y)
-    plan = {"clicks": [(top, x, y)], "cached": cached}
+    # controls of a subform: a click on the outer OForm would only bring the focus in
+    plan = {"clicks": [(hwnd, x, y)], "cached": cached, "enter": "." in control}
     if not in_view:
         plan["warning"] = OUT_OF_VIEW.format(control=control)
     return plan
@@ -962,7 +948,7 @@ def _click_plan(app: Any, form: str, control: str, row=None,
 
 def _click_target(app: Any, form: str, control: str, row=None,
                   x_frac: float = 0.5, y_frac: float = 0.5) -> tuple[int, int, int]:
-    """Single click target (combo boxes on normal forms)."""
+    """Single click target (combo boxes)."""
     return _click_plan(app, form, control, row, x_frac, y_frac)["clicks"][-1]
 
 
@@ -1319,6 +1305,7 @@ def cmd_combo(form: str, control: str, row: Optional[int] = None, text: Optional
     if guard:
         return guard
     try:
+        _call(session, "enter subform", lambda app: _enter_subform(app, form, control))
         target, x, y = _call(session, "combo target",
                              lambda app: _click_target(app, form, control, None, x_frac=0.5))
         known = frozenset(wd["hwnd"] for wd in w32.top_windows(session.pid))

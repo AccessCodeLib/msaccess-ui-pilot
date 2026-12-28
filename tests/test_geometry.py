@@ -87,15 +87,6 @@ def test_point_in_rect():
     assert not g.point_in_rect(15, 10, (10, 10, 5, 5))
 
 
-def test_outermost_form_of_a_subform():
-    chain = [(5, "OFormChild"), (4, "OFormSub"), (3, "OForm"), (2, "MDIClient"), (99, "OForm")]
-    assert g.outermost_form(chain) == 3
-
-
-def test_outermost_form_none_without_oform():
-    assert g.outermost_form([(5, "OGrid"), (2, "MDIClient")]) is None
-
-
 # -- find_control: anchored and covered controls ---------------------------------------------
 
 def _surface(*placed):

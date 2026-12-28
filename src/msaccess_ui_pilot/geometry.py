@@ -9,8 +9,9 @@ Rules (found by experiment, Access 365, single/continuous/datasheet forms):
 - Every form window (``OForm``; a subform is an ``OFormChild``) has three
   ``OFormSub`` section windows: header, detail, footer.  A missing section has
   height 0.  Sorting the three by (top, height) gives header, detail, footer.
-- A click goes to the outermost ``OForm`` window, in its client coordinates;
-  section and subform windows ignore mouse messages.
+- A click goes to the window of the form that holds the control (``OForm`` or
+  ``OFormChild``), in its client coordinates; section windows ignore mouse messages.
+  On the outer form it would only move the focus into a subform.
 - Control position: section offset + twips * DPI / 1440.
 - Continuous form: ``Form.CurrentSectionTop`` (twips, form client area) is the
   top of the current record's detail row, so row r starts at
@@ -183,17 +184,3 @@ def find_control(rect_at: Callable[[int, int], Optional[Rect]], design: Rect, ex
         if time.monotonic() > end:
             raise TimeoutError("the control was not found in time")
     return None
-
-
-def outermost_form(chain: Iterable[tuple[int, str]]) -> Optional[int]:
-    """The outermost OForm window in a parent chain.
-
-    chain: (hwnd, class name) from the window itself upwards; the walk stops at
-    the MDI client or the Access main window."""
-    top = None
-    for hwnd, cls in chain:
-        if cls in ("MDIClient", "OMain"):
-            break
-        if cls == "OForm":
-            top = hwnd
-    return top
